@@ -1,46 +1,94 @@
 import React, { useState } from "react";
-import { useNavigate } from "react-router-dom";
-import "../App.css";
+import { Link } from "react-router-dom";
+import { api } from "../api";
 
-const Signup = () => {
-  const [formData, setFormData] = useState({ name: "", email: "", password: "" });
-  const [message, setMessage] = useState("");
-  const navigate = useNavigate();
-
-  const handleChange = (e) => setFormData({ ...formData, [e.target.name]: e.target.value });
+const Signup = ({ onAuthSuccess }) => {
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    setError("");
+    setLoading(true);
     try {
-      const res = await fetch("http://localhost:5000/auth/signup", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(formData)
-      });
-      const data = await res.json();
-      if (res.ok) {
-        // ✅ Store userId & token immediately after signup
-        localStorage.setItem("userId", data.user.id);
-        localStorage.setItem("token", data.token);
-
-        setMessage("Signup successful ✅ Redirecting...");
-        setTimeout(() => navigate("/upload"), 1500);
-      } else setMessage(data.message || "Signup failed ❌");
-    } catch (error) {
-      setMessage("Error connecting to server ❌");
+      const data = await api.signup({ name, email, password });
+      onAuthSuccess(data);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
     }
   };
 
   return (
-    <div className="home-page">
-      <h2 className="main-title">Signup</h2>
-      <form onSubmit={handleSubmit} className="form-container">
-        <input type="text" name="name" placeholder="Name" value={formData.name} onChange={handleChange} required />
-        <input type="email" name="email" placeholder="Email" value={formData.email} onChange={handleChange} required />
-        <input type="password" name="password" placeholder="Password" value={formData.password} onChange={handleChange} required />
-        <button type="submit" className="btn">Signup</button>
-      </form>
-      {message && <p className="message">{message}</p>}
+    <div className="auth-wrapper">
+      <div className="glass-card auth-card">
+        <span className="auth-hero-tag">NutriTrack 2.0</span>
+        <h1 className="page-title">Create Account</h1>
+        <p className="page-subtitle">
+          Track calories, protein, and daily goals with Vision AI.
+        </p>
+
+        {error && (
+          <div className="alert alert-error" style={{ marginTop: "14px" }}>
+            {error}
+          </div>
+        )}
+
+        <form onSubmit={handleSubmit} style={{ marginTop: "18px" }}>
+          <div className="form-group">
+            <label className="form-label">Full Name</label>
+            <input
+              className="input"
+              type="text"
+              placeholder="Sarthak Poojary"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              required
+            />
+          </div>
+
+          <div className="form-group">
+            <label className="form-label">Email</label>
+            <input
+              className="input"
+              type="email"
+              placeholder="you@example.com"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              required
+            />
+          </div>
+
+          <div className="form-group">
+            <label className="form-label">Password</label>
+            <input
+              className="input"
+              type="password"
+              placeholder="At least 6 characters"
+              minLength={6}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              required
+            />
+          </div>
+
+          <button
+            type="submit"
+            className="btn btn-primary btn-full"
+            disabled={loading}
+          >
+            {loading ? "Creating account..." : "Get Started"}
+          </button>
+        </form>
+
+        <p className="auth-footer">
+          Already have an account? <Link to="/login">Sign in</Link>
+        </p>
+      </div>
     </div>
   );
 };
