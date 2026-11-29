@@ -1,0 +1,335 @@
+require("dotenv").config();
+const express = require("express");
+const cors = require("cors");
+const mongoose = require("mongoose");
+const multer = require("multer");
+const path = require("path");
+const fs = require("fs");
+const { spawn } = require("child_process");
+const { GoogleGenAI } = require("@google/genai");
+
+const authRoutes = require("./routes/auth");
+const mealRoutes = require("./routes/meals");
+
+const app = express();
+
+// ---------------- Middleware ----------------
+app.use(express.json({ limit: "10mb" }));
+
+const allowedOrigins = (
+  process.env.FRONTEND_URL || "http://localhost:3000"
+)
+  .split(",")
+  .map((o) => o.trim());
+
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      if (!origin || allowedOrigins.includes(origin) || allowedOrigins.includes("*")) {
+        return callback(null, true);
+      }
+      return callback(null, true);
+    },
+    credentials: true,
+  })
+);
+
+// ---------------- MongoDB ----------------
+mongoose
+  .connect(process.env.MONGO_URI)
+  .then(() => console.log("✅ MongoDB connected"))
+  .catch((err) => console.error("❌ MongoDB connection error:", err));
+
+// ---------------- Gemini Vision Client ----------------
+const ai = process.env.GEMINI_API_KEY
+  ? new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY })
+  : null;
+
+const VISION_MODELS = [
+  "gemini-3.8-flash",
+  "gemini-3.5-flash-lite",
+  "gemini-3-flash-preview",
+];
+
+// Helper: call Gemini with automatic model fallback
+async function generateStructuredJSON(contents) {
+  if (!ai) {
+    throw new Error("GEMINI_API_KEY is missing in backend/.env");
+  }
+
+  let lastError;
+  for (const model of VISION_MODELS) {
+    try {
+      const response = await ai.models.generateContent({
+        model,
+        contents,
+        config: {
+          responseMimeType: "application/json",
+          temperature: 0.2,
+        },
+      });
+
+      const rawText = (response.text || "").trim();
+      const cleaned = rawText
+        .replace(/^```json\s*/i, "")
+        .replace(/^```\s*/i, "")
+        .replace(/```$/i, "")
+        .trim();
+
+      return { data: JSON.parse(cleaned), modelUsed: model };
+    } catch (err) {
+      console.warn(`⚠️ Model ${model} failed:`, err.message);
+      lastError = err;
+    }
+  }
+  throw lastError;
+}
+
+const NUTRITION_PROMPT = `You are a precision sports nutritionist and computer-vision food analyst.
+Analyze the uploaded food image carefully. Identify EVERY distinct food item visible on the plate/bowl (including Indian, Asian, and global dishes, gravies, rice, rotis, chutneys, sides, and cooking oils where visible).
+
+Estimate realistic portion weights in grams using visual cues (plate diameter, bowl depth, utensils, hand/cutlery scale, standard piece counts).
+
+Return ONLY valid JSON with this exact structure:
+{
+  "isFood": true,
+  "dishSummary": "Short catchy title for the whole meal (e.g., Tandoori Chicken, Steamed Rice & Mint Chutney)",
+  "suggestedMealType": "Breakfast | Lunch | Dinner | Snack",
+  "items": [
+    {
+      "name": "Specific dish name (e.g., Roasted Tandoori Chicken)",
+      "estimatedGrams": 240,
+      "portionNote": "e.g., 2 medium drumsticks + thigh",
+      "per100g": {
+        "calories": 195,
+        "protein_g": 26.5,
+        "carbs_g": 2.0,
+        "fat_g": 9.2,
+        "fiber_g": 0.4
+      },
+      "confidence": 0.94
+    }
+  ],
+  "healthScore": 8,
+  "aiTip": "One concise, practical nutrition tip tailored to this meal (max 22 words)."
+}
+
+Rules:
+- If the image does NOT contain food or beverages, return {"isFood": false, "error": "No food detected in this image. Please snap a clear photo of your meal."}.
+- All numeric values must be realistic numbers (never strings or null) matching USDA / IFCT (Indian Food Composition Tables) standards.
+- confidence must be between 0.50 and 0.99.
+- healthScore must be an integer from 1 to 10.`;
+
+// ---------------- Multer Memory Upload ----------------
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024 },
+});
+
+const UPLOAD_DIR = path.join(__dirname, "uploads");
+if (!fs.existsSync(UPLOAD_DIR)) fs.mkdirSync(UPLOAD_DIR);
+
+// ---------------- Routes ----------------
+app.use("/auth", authRoutes);
+app.use("/meals", mealRoutes);
+
+app.get("/", (req, res) => {
+  res.json({
+    status: "ok",
+    service: "NutriTrack 2.0 Hybrid AI API",
+    geminiReady: Boolean(ai),
+  });
+});
+
+// Helper: run local TensorFlow CNN (food_model.h5)
+function runLocalCNN(buffer, originalname) {
+  return new Promise((resolve, reject) => {
+    const tempPath = path.join(
+      UPLOAD_DIR,
+      `${Date.now()}${path.extname(originalname || ".jpg")}`
+    );
+    fs.writeFileSync(tempPath, buffer);
+
+    const pythonExecutable = process.env.PYTHON_PATH || "python";
+    const pythonScript = path.join(__dirname, "../ml-model/predict.py");
+    const python = spawn(pythonExecutable, [pythonScript, tempPath]);
+
+    let result = "";
+    let stderr = "";
+
+    python.stdout.on("data", (d) => (result += d.toString()));
+    python.stderr.on("data", (d) => (stderr += d.toString()));
+
+    python.on("close", (code) => {
+      fs.unlink(tempPath, () => {});
+      if (code !== 0) {
+        return reject(new Error(stderr || `CNN exited with code ${code}`));
+      }
+      try {
+        resolve(JSON.parse(result.trim()));
+      } catch (err) {
+        reject(new Error(`Failed to parse CNN output: ${result}`));
+      }
+    });
+  });
+}
+
+// ---------------- POST /analyze/food-image (Hybrid AI + Local CNN) ----------------
+app.post("/analyze/food-image", upload.single("image"), async (req, res) => {
+  if (!req.file) {
+    return res.status(400).json({ message: "No image uploaded" });
+  }
+
+  const mode = (req.body.mode || "ai").toLowerCase();
+  const startTime = Date.now();
+
+  try {
+    if (mode === "cnn") {
+      const cnnOut = await runLocalCNN(req.file.buffer, req.file.originalname);
+      if (cnnOut.error) {
+        return res.status(500).json({ message: cnnOut.error });
+      }
+
+      const prettyName = cnnOut.label
+        .replace(/_/g, " ")
+        .replace(/\b\w/g, (c) => c.toUpperCase());
+      const per100g = {
+        calories: cnnOut.nutrition?.calories || 150,
+        protein_g: cnnOut.nutrition?.protein_g || 8,
+        carbs_g: cnnOut.nutrition?.carbs_g || 15,
+        fat_g: cnnOut.nutrition?.fat_g || 5,
+        fiber_g: cnnOut.nutrition?.fiber_g || 2,
+      };
+
+      return res.json({
+        isFood: true,
+        engine: "local-cnn",
+        modelUsed: "Custom TensorFlow CNN (food_model.h5)",
+        latencyMs: Date.now() - startTime,
+        dishSummary: prettyName,
+        suggestedMealType: "Lunch",
+        items: [
+          {
+            name: prettyName,
+            estimatedGrams: 150,
+            portionNote: "Default serving (adjust slider)",
+            per100g,
+            confidence: cnnOut.confidence || 0.75,
+          },
+        ],
+        healthScore: 7,
+        aiTip:
+          "Classified via custom 11-class TensorFlow CNN. Switch to Vision AI for automatic portion weights & multi-item plates.",
+        // Backward-compatible fields
+        label: cnnOut.label,
+        confidence: cnnOut.confidence,
+        nutrition: per100g,
+      });
+    }
+
+    // Default: Gemini Multimodal Vision AI
+    const contents = [
+      {
+        inlineData: {
+          mimeType: req.file.mimetype || "image/jpeg",
+          data: req.file.buffer.toString("base64"),
+        },
+      },
+      { text: NUTRITION_PROMPT },
+    ];
+
+    const { data, modelUsed } = await generateStructuredJSON(contents);
+
+    if (data.isFood === false) {
+      return res.status(422).json({
+        isFood: false,
+        message: data.error || "No food detected in this photo. Try a clearer meal shot!",
+      });
+    }
+
+    const items = Array.isArray(data.items) ? data.items : [];
+    const primary = items[0];
+
+    return res.json({
+      isFood: true,
+      engine: "gemini-vision",
+      modelUsed,
+      latencyMs: Date.now() - startTime,
+      dishSummary: data.dishSummary || primary?.name || "Detected Meal",
+      suggestedMealType: data.suggestedMealType || "Lunch",
+      items: items.map((it) => ({
+        name: it.name || "Food Item",
+        estimatedGrams: Math.max(10, Math.round(Number(it.estimatedGrams) || 150)),
+        portionNote: it.portionNote || "Estimated visually",
+        per100g: {
+          calories: Number(it.per100g?.calories) || 0,
+          protein_g: Number(it.per100g?.protein_g) || 0,
+          carbs_g: Number(it.per100g?.carbs_g) || 0,
+          fat_g: Number(it.per100g?.fat_g) || 0,
+          fiber_g: Number(it.per100g?.fiber_g) || 0,
+        },
+        confidence: Number(it.confidence) || 0.92,
+      })),
+      healthScore: Math.min(10, Math.max(1, Math.round(Number(data.healthScore) || 7))),
+      aiTip: data.aiTip || "Balanced meal logged—stay hydrated throughout the day!",
+      // Backward-compatible fields
+      label: data.dishSummary || primary?.name || "meal",
+      confidence: primary?.confidence || 0.92,
+      nutrition: primary?.per100g || {},
+    });
+  } catch (err) {
+    console.error("❌ Analysis error:", err);
+    return res.status(500).json({
+      message: err.message || "AI analysis failed. Check GEMINI_API_KEY and try again.",
+    });
+  }
+});
+
+// ---------------- POST /analyze/text (Quick Natural-Language Meal Logger) ----------------
+app.post("/analyze/text", async (req, res) => {
+  const { query } = req.body;
+  if (!query || !query.trim()) {
+    return res.status(400).json({ message: "Please describe what you ate." });
+  }
+
+  const startTime = Date.now();
+  try {
+    const prompt = `You are a precision sports nutritionist. Parse this meal description into structured nutrition data using USDA / Indian (IFCT) nutrition values:
+"${query.trim()}"
+
+Return ONLY valid JSON with this exact format:
+{
+  "isFood": true,
+  "dishSummary": "Short meal title",
+  "suggestedMealType": "Breakfast | Lunch | Dinner | Snack",
+  "items": [
+    {
+      "name": "Item name",
+      "estimatedGrams": 200,
+      "portionNote": "e.g., 200g boiled / 3 whole eggs / 2 chapatis",
+      "per100g": { "calories": 165, "protein_g": 31, "carbs_g": 0, "fat_g": 3.6, "fiber_g": 0 },
+      "confidence": 0.96
+    }
+  ],
+  "healthScore": 8,
+  "aiTip": "One concise nutrition tip (max 22 words)."
+}`;
+
+    const { data, modelUsed } = await generateStructuredJSON([{ text: prompt }]);
+    return res.json({
+      ...data,
+      engine: "gemini-text",
+      modelUsed,
+      latencyMs: Date.now() - startTime,
+    });
+  } catch (err) {
+    console.error("❌ Text analysis error:", err);
+    return res.status(500).json({ message: "Failed to analyze meal text." });
+  }
+});
+
+// ---------------- Start Server ----------------
+const PORT = process.env.PORT || 5000;
+app.listen(PORT, () => {
+  console.log(`✅ NutriTrack 2.0 Backend running at http://localhost:${PORT}`);
+});

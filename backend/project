@@ -1,0 +1,259 @@
+import React, { useState, useRef } from 'react';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Badge } from '@/components/ui/badge';
+import { Camera, Upload, Loader2, Zap, Target } from 'lucide-react';
+import { recognizeFood, FoodPrediction, initializeFoodRecognition } from '@/services/foodRecognition';
+import { useToast } from '@/hooks/use-toast';
+
+const FoodScanner: React.FC = () => {
+  const [selectedImage, setSelectedImage] = useState<string | null>(null);
+  const [isLoading, setIsLoading] = useState(false);
+  const [predictions, setPredictions] = useState<FoodPrediction[]>([]);
+  const [isModelLoading, setIsModelLoading] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const { toast } = useToast();
+
+  const handleImageUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+
+    // Validate file type
+    if (!file.type.startsWith('image/')) {
+      toast({
+        title: "Invalid file type",
+        description: "Please select an image file",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    // Validate file size (max 10MB)
+    if (file.size > 10 * 1024 * 1024) {
+      toast({
+        title: "File too large",
+        description: "Please select an image smaller than 10MB",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    const imageUrl = URL.createObjectURL(file);
+    setSelectedImage(imageUrl);
+    setPredictions([]);
+
+    await analyzeFood(file);
+  };
+
+  const analyzeFood = async (file: File) => {
+    setIsLoading(true);
+    
+    try {
+      // Initialize model if not already loaded
+      if (!isModelLoading) {
+        setIsModelLoading(true);
+        toast({
+          title: "Loading AI Model",
+          description: "Initializing deep learning model for food recognition...",
+        });
+        await initializeFoodRecognition();
+        setIsModelLoading(false);
+      }
+
+      toast({
+        title: "Analyzing Food",
+        description: "Using CNN deep learning to recognize your food...",
+      });
+
+      const results = await recognizeFood(file);
+      setPredictions(results);
+
+      toast({
+        title: "Analysis Complete!",
+        description: `Identified ${results.length} possible food items`,
+      });
+    } catch (error) {
+      console.error('Food recognition error:', error);
+      toast({
+        title: "Analysis Failed",
+        description: "Could not analyze the image. Please try again.",
+        variant: "destructive",
+      });
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const openFileDialog = () => {
+    fileInputRef.current?.click();
+  };
+
+  const formatConfidence = (score: number) => {
+    return `${(score * 100).toFixed(1)}%`;
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Scanner Interface */}
+      <Card className="border-primary/20 bg-gradient-to-br from-background to-background/50">
+        <CardHeader className="text-center">
+          <CardTitle className="flex items-center justify-center gap-2 text-2xl">
+            <Target className="h-6 w-6 text-primary" />
+            AI Food Scanner
+          </CardTitle>
+          <p className="text-muted-foreground">
+            Upload an image and our CNN model will identify the food using deep learning
+          </p>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {/* Image Upload Area */}
+          <div className="relative">
+            {selectedImage ? (
+              <div className="relative rounded-lg overflow-hidden border-2 border-primary/20">
+                <img
+                  src={selectedImage}
+                  alt="Selected food"
+                  className="w-full h-64 object-cover"
+                />
+                {isLoading && (
+                  <div className="absolute inset-0 bg-black/50 flex items-center justify-center">
+                    <div className="text-center text-white">
+                      <Loader2 className="h-8 w-8 animate-spin mx-auto mb-2" />
+                      <p className="text-sm">Analyzing with AI...</p>
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div
+                className="border-2 border-dashed border-primary/30 rounded-lg p-8 text-center cursor-pointer hover:border-primary/50 transition-colors bg-gradient-subtle"
+                onClick={openFileDialog}
+              >
+                <Camera className="h-12 w-12 mx-auto mb-4 text-primary" />
+                <p className="text-lg font-medium mb-2">Upload Food Image</p>
+                <p className="text-sm text-muted-foreground">
+                  Click to select an image for AI analysis
+                </p>
+              </div>
+            )}
+          </div>
+
+          {/* Action Buttons */}
+          <div className="flex gap-2 justify-center">
+            <Button
+              onClick={openFileDialog}
+              variant="scan"
+              disabled={isLoading || isModelLoading}
+              className="flex-1 max-w-xs"
+            >
+              <Upload className="h-4 w-4 mr-2" />
+              {selectedImage ? 'Change Image' : 'Select Image'}
+            </Button>
+          </div>
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/*"
+            onChange={handleImageUpload}
+            className="hidden"
+          />
+        </CardContent>
+      </Card>
+
+      {/* Results */}
+      {predictions.length > 0 && (
+        <Card className="border-success/20">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <Zap className="h-5 w-5 text-success" />
+              AI Recognition Results
+            </CardTitle>
+            <p className="text-sm text-muted-foreground">
+              Deep learning analysis complete - here's what our CNN model detected:
+            </p>
+          </CardHeader>
+          <CardContent>
+            <div className="grid gap-4">
+              {predictions.map((prediction, index) => (
+                <div
+                  key={index}
+                  className={`p-4 rounded-lg border transition-all ${
+                    index === 0
+                      ? 'border-primary bg-primary/5'
+                      : 'border-border bg-background/50'
+                  }`}
+                >
+                  <div className="flex items-center justify-between mb-3">
+                    <div className="flex items-center gap-2">
+                      <h3 className="font-semibold capitalize">
+                        {prediction.label}
+                      </h3>
+                      {index === 0 && (
+                        <Badge variant="default" className="bg-success">
+                          Best Match
+                        </Badge>
+                      )}
+                    </div>
+                    <Badge variant="outline">
+                      {formatConfidence(prediction.score)}
+                    </Badge>
+                  </div>
+
+                  {/* Nutrition Information */}
+                  {prediction.calories && (
+                    <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
+                      <div className="text-center p-2 bg-background rounded border">
+                        <div className="font-semibold text-primary">
+                          {prediction.calories}
+                        </div>
+                        <div className="text-muted-foreground">Calories</div>
+                      </div>
+                      <div className="text-center p-2 bg-background rounded border">
+                        <div className="font-semibold text-success">
+                          {prediction.protein}g
+                        </div>
+                        <div className="text-muted-foreground">Protein</div>
+                      </div>
+                      <div className="text-center p-2 bg-background rounded border">
+                        <div className="font-semibold text-warning">
+                          {prediction.carbs}g
+                        </div>
+                        <div className="text-muted-foreground">Carbs</div>
+                      </div>
+                      <div className="text-center p-2 bg-background rounded border">
+                        <div className="font-semibold text-destructive">
+                          {prediction.fat}g
+                        </div>
+                        <div className="text-muted-foreground">Fat</div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Loading State */}
+      {isModelLoading && (
+        <Card className="border-warning/20 bg-warning/5">
+          <CardContent className="py-6">
+            <div className="text-center">
+              <Loader2 className="h-8 w-8 animate-spin mx-auto mb-4 text-warning" />
+              <h3 className="font-semibold mb-2">Loading AI Model</h3>
+              <p className="text-sm text-muted-foreground">
+                Downloading and initializing the deep learning model for food recognition...
+                <br />
+                This may take a moment on first load.
+              </p>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+    </div>
+  );
+};
+
+export default FoodScanner;

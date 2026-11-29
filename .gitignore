@@ -1,0 +1,26 @@
+# Dependencies
+node_modules/
+*/node_modules/
+
+# Environment secrets (NEVER push)
+.env
+*.env
+backend/.env
+
+# React production build
+frontend/build/
+
+# Python & ML heavy artifacts
+__pycache__/
+*.pyc
+venv/
+.venv/
+ml-model/dataset/
+ml-model/model/*.h5
+ml-model/25.2
+
+# Temp uploads & OS/IDE noise
+backend/uploads/
+.vscode/
+.DS_Store
+Thumbs.db

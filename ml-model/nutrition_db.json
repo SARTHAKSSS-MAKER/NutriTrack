@@ -1,0 +1,13 @@
+{
+  "bread":    {"calories": 265, "protein": 9.0, "carbs": 49.0,  "fat": 3.2},
+  "dairy":    {"calories": 150, "protein": 8.0, "carbs": 12.0,  "fat": 8.0},
+  "dessert":  {"calories": 400, "protein": 4.0, "carbs": 50.0,  "fat": 20.0},
+  "egg":      {"calories": 155, "protein": 13.0,"carbs": 1.1,   "fat": 11.0},
+  "fried":    {"calories": 320, "protein": 10.0,"carbs": 20.0,  "fat": 22.0},
+  "grill":    {"calories": 220, "protein": 26.0,"carbs": 0.0,   "fat": 12.0},
+  "noodles_pasta":{"calories":140,"protein":5.0,"carbs":25.0,  "fat": 2.0},
+  "rice":     {"calories":130, "protein": 2.7, "carbs":28.0,   "fat": 0.3},
+  "salad":    {"calories":33,  "protein": 1.0, "carbs":7.0,    "fat": 0.2},
+  "sandwich": {"calories":250, "protein": 12.0,"carbs":30.0,   "fat": 8.0},
+  "soup":     {"calories":40,  "protein": 2.0, "carbs":6.0,    "fat": 1.0}
+}
