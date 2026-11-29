@@ -46,28 +46,53 @@ const ai = process.env.GEMINI_API_KEY
   : null;
 
 const VISION_MODELS = [
-  "gemini-3.8-flash",
-  "gemini-3.5-flash-lite",
-  "gemini-3-flash-preview",
+  "gemini-2.5-flash",
+  "gemini-2.5-flash-lite",
+  "gemini-2.0-flash",
 ];
 
-// Helper: call Gemini with automatic model fallback
-async function generateStructuredJSON(contents) {
+const TEXT_MODELS = [
+  "gemini-2.5-flash-lite",
+  "gemini-2.5-flash",
+  "gemini-2.0-flash",
+];
+
+function withTimeout(promise, ms, label) {
+  return Promise.race([
+    promise,
+    new Promise((_, reject) =>
+      setTimeout(
+        () => reject(new Error(`${label} timed out after ${ms / 1000}s`)),
+        ms
+      )
+    ),
+  ]);
+}
+
+// Helper: call Gemini with thinking disabled for low-latency JSON extraction
+async function generateStructuredJSON(contents, models = VISION_MODELS) {
   if (!ai) {
     throw new Error("GEMINI_API_KEY is missing in backend/.env");
   }
 
   let lastError;
-  for (const model of VISION_MODELS) {
+  for (const model of models) {
     try {
-      const response = await ai.models.generateContent({
-        model,
-        contents,
-        config: {
-          responseMimeType: "application/json",
-          temperature: 0.2,
-        },
-      });
+      console.log(`🤖 Calling Gemini model: ${model}`);
+      const config = {
+        responseMimeType: "application/json",
+        temperature: 0.2,
+      };
+      // Disable hidden thinking tokens on 2.5 models for 3x faster responses
+      if (model.startsWith("gemini-2.5")) {
+        config.thinkingConfig = { thinkingBudget: 0 };
+      }
+
+      const response = await withTimeout(
+        ai.models.generateContent({ model, contents, config }),
+        15000,
+        model
+      );
 
       const rawText = (response.text || "").trim();
       const cleaned = rawText
@@ -315,7 +340,7 @@ Return ONLY valid JSON with this exact format:
   "aiTip": "One concise nutrition tip (max 22 words)."
 }`;
 
-    const { data, modelUsed } = await generateStructuredJSON([{ text: prompt }]);
+    const { data, modelUsed } = await generateStructuredJSON([{ text: prompt }], TEXT_MODELS);
     return res.json({
       ...data,
       engine: "gemini-text",

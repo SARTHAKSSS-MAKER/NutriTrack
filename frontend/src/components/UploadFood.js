@@ -1,271 +1,557 @@
-import React, { useState, useEffect } from "react";
-import "../App.css";
+import React, { useState, useRef, useMemo } from "react";
+import { useNavigate } from "react-router-dom";
+import { api } from "../api";
+
+const round1 = (n) => Math.round((Number(n) || 0) * 10) / 10;
+
+const QUICK_PROMPTS = [
+  "250g boiled chicken, 3 whole eggs, 1 bowl steamed rice",
+  "2 whole wheat chapatis, 150g paneer bhurji, cucumber salad",
+  "1 masala dosa with sambar and coconut chutney",
+];
+
+const scaleMacros = (item) => {
+  const factor = (Number(item.grams) || 0) / 100;
+  const p = item.per100g || {};
+  return {
+    calories: round1((p.calories || 0) * factor),
+    protein_g: round1((p.protein_g || 0) * factor),
+    carbs_g: round1((p.carbs_g || 0) * factor),
+    fat_g: round1((p.fat_g || 0) * factor),
+    fiber_g: round1((p.fiber_g || 0) * factor),
+  };
+};
+
+const compressImage = (file, maxWidth = 1024, quality = 0.8) =>
+  new Promise((resolve) => {
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      const scale = Math.min(1, maxWidth / img.width);
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(img.width * scale);
+      canvas.height = Math.round(img.height * scale);
+      canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+      canvas.toBlob(
+        (blob) =>
+          resolve(
+            blob
+              ? new File([blob], "meal.jpg", { type: "image/jpeg" })
+              : file
+          ),
+        "image/jpeg",
+        quality
+      );
+    };
+    img.onerror = () => resolve(file);
+    img.src = url;
+  });
 
 const UploadFood = () => {
+  const navigate = useNavigate();
+  const galleryRef = useRef(null);
+  const cameraRef = useRef(null);
+
+  const [mode, setMode] = useState("ai"); // "ai" | "text" | "cnn"
   const [image, setImage] = useState(null);
   const [preview, setPreview] = useState(null);
-  const [result, setResult] = useState(null);
-  const [message, setMessage] = useState("");
-  const [quantity, setQuantity] = useState("");
-  const [calculatedNutrition, setCalculatedNutrition] = useState(null);
+  const [textQuery, setTextQuery] = useState("");
 
-  // ---------------- HANDLE IMAGE ----------------
-  const handleImageChange = (e) => {
-    const file = e.target.files[0];
-    if (file) {
-      setImage(file);
-      setPreview(URL.createObjectURL(file));
-      setResult(null);
-      setMessage("");
-      setQuantity("");
-      setCalculatedNutrition(null);
-    }
+  const [analyzing, setAnalyzing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [success, setSuccess] = useState("");
+
+  const [result, setResult] = useState(null);
+  const [editableItems, setEditableItems] = useState([]);
+  const [mealType, setMealType] = useState("Lunch");
+
+  const handleFileSelect = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setImage(file);
+    setPreview(URL.createObjectURL(file));
+    setResult(null);
+    setEditableItems([]);
+    setError("");
+    setSuccess("");
+  };
+
+  const applyAnalysisResponse = (data) => {
+    setResult(data);
+    setMealType(
+      ["Breakfast", "Lunch", "Dinner", "Snack"].includes(data.suggestedMealType)
+        ? data.suggestedMealType
+        : "Lunch"
+    );
+    const items = (data.items || []).map((it, idx) => ({
+      id: `${Date.now()}-${idx}`,
+      name: it.name,
+      portionNote: it.portionNote || "",
+      grams: Math.max(10, Math.round(Number(it.estimatedGrams) || 150)),
+      per100g: it.per100g || {},
+      confidence: it.confidence || 0.9,
+    }));
+    setEditableItems(items);
   };
 
   const handleAnalyze = async () => {
+    setError("");
+    setSuccess("");
+
+    if (mode === "text") {
+      if (!textQuery.trim()) {
+        setError("Describe your meal first (e.g., 200g boiled chicken & 2 chapatis).");
+        return;
+      }
+      setAnalyzing(true);
+      try {
+        const data = await api.analyzeText(textQuery);
+        applyAnalysisResponse(data);
+      } catch (err) {
+        setError(err.message);
+      } finally {
+        setAnalyzing(false);
+      }
+      return;
+    }
+
     if (!image) {
-      setMessage("Please select an image first ❌");
+      setError("Please snap a photo or choose a food image first.");
       return;
     }
 
-    const formData = new FormData();
-    formData.append("image", image);
-
-    setMessage("Analyzing image... ⏳");
-    setResult(null);
-    setCalculatedNutrition(null);
-
+    setAnalyzing(true);
     try {
-      const res = await fetch("http://localhost:5000/analyze/food-image", {
-        method: "POST",
-        body: formData,
-      });
-
-      const data = await res.json();
-
-      if (res.ok) {
-        setResult(data);
-        setMessage("Analysis complete ✅");
-      } else {
-        setMessage(data.message || "Analysis failed ❌");
-      }
+      const compressedImage = await compressImage(image);
+      const data = await api.analyzeImage(compressedImage, mode);
+      applyAnalysisResponse(data);
     } catch (err) {
-      console.error("Error connecting to backend:", err);
-      setMessage("Error connecting to server ❌");
+      setError(err.message);
+    } finally {
+      setAnalyzing(false);
     }
   };
 
-  // ------------- LIVE NUTRITION CALCULATION -------------
-  useEffect(() => {
-    if (!result || !quantity || isNaN(quantity) || quantity <= 0) {
-      setCalculatedNutrition(null);
+  const updateItemGrams = (id, grams) => {
+    const safe = Math.max(0, Math.min(2000, Number(grams) || 0));
+    setEditableItems((prev) =>
+      prev.map((it) => (it.id === id ? { ...it, grams: safe } : it))
+    );
+  };
+
+  const removeItem = (id) => {
+    setEditableItems((prev) => prev.filter((it) => it.id !== id));
+  };
+
+  const totals = useMemo(() => {
+    return editableItems.reduce(
+      (acc, item) => {
+        const m = scaleMacros(item);
+        return {
+          calories: round1(acc.calories + m.calories),
+          protein_g: round1(acc.protein_g + m.protein_g),
+          carbs_g: round1(acc.carbs_g + m.carbs_g),
+          fat_g: round1(acc.fat_g + m.fat_g),
+          fiber_g: round1(acc.fiber_g + m.fiber_g),
+        };
+      },
+      { calories: 0, protein_g: 0, carbs_g: 0, fat_g: 0, fiber_g: 0 }
+    );
+  }, [editableItems]);
+
+  const handleLogMeal = async () => {
+    if (!editableItems.length) {
+      setError("Add at least one food item to log.");
       return;
     }
 
-    const factor = quantity / 100;
-    const calcNutrition = {};
-    Object.entries(result.nutrition).forEach(([key, value]) => {
-      calcNutrition[key] = Math.round(value * factor * 100) / 100;
-    });
-    setCalculatedNutrition(calcNutrition);
-  }, [quantity, result]);
-  // -----------------------------------------------------
-
-  // ------------------ ADD TO MEAL ------------------
-  const handleAddMeal = async () => {
-    const userId = localStorage.getItem("userId");
-    const token = localStorage.getItem("token");
-
-    if (!userId || !token) {
-      alert("Please login first ❌");
-      return;
-    }
-
-    if (!result || !calculatedNutrition || !quantity) {
-      alert("Please enter quantity and analyze food first ❌");
-      return;
-    }
-
-   const payload = {
-  items: [
-    {
-      foodId: result._id,   // the Food document _id from backend
-      grams: Number(quantity)
-    }
-  ]
-};
-
+    setSaving(true);
+    setError("");
     try {
-      const res = await fetch("http://localhost:5000/meals/add-manual", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify(payload),
-      });
+      const payload = {
+        mealType,
+        dishSummary:
+          result?.dishSummary || editableItems.map((i) => i.name).join(", "),
+        items: editableItems.map((item) => {
+          const m = scaleMacros(item);
+          return {
+            name: item.name,
+            grams: Math.max(1, Number(item.grams) || 100),
+            portionNote: item.portionNote,
+            calories: m.calories,
+            protein_g: m.protein_g,
+            carbs_g: m.carbs_g,
+            fat_g: m.fat_g,
+            fiber_g: m.fiber_g,
+            confidence: item.confidence,
+          };
+        }),
+        healthScore: result?.healthScore || 7,
+        aiTip: result?.aiTip || "",
+        engine: result?.engine || (mode === "cnn" ? "local-cnn" : "gemini-vision"),
+      };
 
-      const data = await res.json();
-      if (res.ok) {
-        alert(data.message || "Meal saved ✅");
-      } else {
-        alert(data.message || "Failed to save meal ❌");
-      }
+      await api.saveMeal(payload);
+      setSuccess("Meal logged to your daily dashboard!");
+      setTimeout(() => navigate("/"), 850);
     } catch (err) {
-      console.error(err);
-      alert("Failed to save meal ❌");
+      setError(err.message);
+    } finally {
+      setSaving(false);
     }
   };
-  // -----------------------------------------------------
 
   return (
-    <div className="home-page">
-      <h2 className="main-title">Upload Food Image</h2>
+    <div>
+      <div className="page-header">
+        <div>
+          <h1 className="page-title">AI Meal Scanner</h1>
+          <p className="page-subtitle">
+            Auto-detect every dish, estimate portion weights, and fine-tune grams live.
+          </p>
+        </div>
+      </div>
 
-      <div className="form-container">
-        <input type="file" accept="image/*" onChange={handleImageChange} />
-        <button className="btn" onClick={handleAnalyze}>
-          Analyze
+      {/* Mode Switcher */}
+      <div className="mode-tabs">
+        <button
+          type="button"
+          className={`mode-tab ${mode === "ai" ? "active" : ""}`}
+          onClick={() => {
+            setMode("ai");
+            setError("");
+          }}
+        >
+          ✨ Vision AI
+        </button>
+        <button
+          type="button"
+          className={`mode-tab ${mode === "text" ? "active" : ""}`}
+          onClick={() => {
+            setMode("text");
+            setError("");
+          }}
+        >
+          ⌨️ Quick Text
+        </button>
+        <button
+          type="button"
+          className={`mode-tab ${mode === "cnn" ? "active" : ""}`}
+          onClick={() => {
+            setMode("cnn");
+            setError("");
+          }}
+        >
+          🧠 Custom CNN
         </button>
       </div>
 
-      {message && <p className="message">{message}</p>}
+      {error && <div className="alert alert-error">{error}</div>}
+      {success && <div className="alert alert-success">{success}</div>}
 
-      {preview && (
-        <div style={{ marginTop: "20px" }}>
-          <img
-            src={preview}
-            alt="Preview"
-            style={{ maxWidth: "300px", borderRadius: "10px" }}
-          />
-        </div>
-      )}
+      <div className="scanner-grid">
+        {/* Left Panel: Capture / Input */}
+        <div className="glass-card">
+          {mode === "text" ? (
+            <div>
+              <label className="form-label">Describe what you ate</label>
+              <textarea
+                className="textarea"
+                rows={4}
+                placeholder="e.g., 250g boiled chicken breast, 4 whole eggs, 150g steamed rice..."
+                value={textQuery}
+                onChange={(e) => setTextQuery(e.target.value)}
+              />
 
-      {result && !result.error && (
-        <div
-          style={{
-            marginTop: "20px",
-            padding: "15px",
-            border: "1px solid #ccc",
-            borderRadius: "10px",
-            maxWidth: "350px",
-          }}
-        >
-          <h3>Prediction Result 🍽️</h3>
-          <p>
-            <strong>Food:</strong> {result.label}
-          </p>
-          <p>
-            <strong>Confidence:</strong> {(result.confidence * 100).toFixed(2)}%
-          </p>
-
-          <div style={{ marginTop: "10px" }}>
-            <label>
-              <strong>Enter Quantity (grams): </strong>
-            </label>
-            <input
-              type="number"
-              value={quantity}
-              onChange={(e) => setQuantity(e.target.value)}
-              style={{
-                width: "80px",
-                padding: "5px",
-                marginLeft: "10px",
-                borderRadius: "5px",
-                border: "1px solid #ccc",
-              }}
-            />
-          </div>
-
-          {calculatedNutrition && (
-            <div
-              style={{
-                marginTop: "15px",
-                padding: "15px",
-                borderRadius: "10px",
-                backgroundColor: "#f9f9f9",
-                border: "1px solid #ddd",
-              }}
-            >
-              <h4>Nutrition for {quantity}g 🍴</h4>
-              <div
-                style={{
-                  display: "flex",
-                  flexWrap: "wrap",
-                  gap: "10px",
-                  marginTop: "10px",
-                }}
-              >
-                {calculatedNutrition.calories !== undefined && (
-                  <div
-                    style={{
-                      backgroundColor: "#ffcccb",
-                      padding: "10px",
-                      borderRadius: "8px",
-                      flex: "1 0 40%",
-                      textAlign: "center",
-                    }}
+              <div className="chip-row" style={{ marginBottom: "16px" }}>
+                {QUICK_PROMPTS.map((sample) => (
+                  <button
+                    key={sample}
+                    type="button"
+                    className="chip"
+                    style={{ cursor: "pointer" }}
+                    onClick={() => setTextQuery(sample)}
                   >
-                    <strong>Calories</strong>
-                    <p>{calculatedNutrition.calories} kcal</p>
-                  </div>
-                )}
-                {calculatedNutrition.protein_g !== undefined && (
-                  <div
-                    style={{
-                      backgroundColor: "#c8e6c9",
-                      padding: "10px",
-                      borderRadius: "8px",
-                      flex: "1 0 40%",
-                      textAlign: "center",
-                    }}
-                  >
-                    <strong>Protein</strong>
-                    <p>{calculatedNutrition.protein_g} g</p>
-                  </div>
-                )}
-                {calculatedNutrition.carbs_g !== undefined && (
-                  <div
-                    style={{
-                      backgroundColor: "#ffe0b2",
-                      padding: "10px",
-                      borderRadius: "8px",
-                      flex: "1 0 40%",
-                      textAlign: "center",
-                    }}
-                  >
-                    <strong>Carbs</strong>
-                    <p>{calculatedNutrition.carbs_g} g</p>
-                  </div>
-                )}
-                {calculatedNutrition.fat_g !== undefined && (
-                  <div
-                    style={{
-                      backgroundColor: "#b3e5fc",
-                      padding: "10px",
-                      borderRadius: "8px",
-                      flex: "1 0 40%",
-                      textAlign: "center",
-                    }}
-                  >
-                    <strong>Fat</strong>
-                    <p>{calculatedNutrition.fat_g} g</p>
-                  </div>
-                )}
+                    + {sample.slice(0, 34)}...
+                  </button>
+                ))}
               </div>
 
-              {/* Add to Meal Button */}
-              
+              <button
+                type="button"
+                className="btn btn-primary btn-full"
+                onClick={handleAnalyze}
+                disabled={analyzing}
+              >
+                {analyzing ? "Analyzing Macros..." : "⚡ Calculate Nutrition"}
+              </button>
+            </div>
+          ) : (
+            <div>
+              {preview ? (
+                <div className="preview-frame">
+                  <img src={preview} alt="Meal preview" />
+                  {analyzing && (
+                    <div className="scan-overlay">
+                      <div className="scan-line" />
+                      <span>
+                        {mode === "cnn"
+                          ? "Running TensorFlow CNN..."
+                          : "Detecting dishes & portions..."}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="upload-zone">
+                  <div style={{ fontSize: "2.2rem", marginBottom: "8px" }}>📸</div>
+                  <p style={{ fontWeight: 700, marginBottom: "4px" }}>
+                    Snap or upload your plate
+                  </p>
+                  <p style={{ fontSize: "0.82rem", color: "var(--text-muted)" }}>
+                    {mode === "cnn"
+                      ? "Runs your local 11-class TensorFlow model (food_model.h5)"
+                      : "Detects multi-item plates, Indian & global foods, and automatic gram weights"}
+                  </p>
+                </div>
+              )}
+
+              {/* Hidden file inputs: camera + gallery */}
+              <input
+                ref={cameraRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                style={{ display: "none" }}
+                onChange={handleFileSelect}
+              />
+              <input
+                ref={galleryRef}
+                type="file"
+                accept="image/*"
+                style={{ display: "none" }}
+                onChange={handleFileSelect}
+              />
+
+              <div className="upload-actions">
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  onClick={() => cameraRef.current?.click()}
+                  disabled={analyzing}
+                >
+                  📷 Camera
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  onClick={() => galleryRef.current?.click()}
+                  disabled={analyzing}
+                >
+                  🖼️ Upload Photo
+                </button>
+              </div>
+
+              <button
+                type="button"
+                className="btn btn-primary btn-full"
+                style={{ marginTop: "12px" }}
+                onClick={handleAnalyze}
+                disabled={analyzing || !image}
+              >
+                {analyzing
+                  ? "Scanning Plate..."
+                  : mode === "cnn"
+                  ? "🧠 Analyze with Local CNN"
+                  : "✨ Analyze with Vision AI"}
+              </button>
             </div>
           )}
         </div>
-      )}
 
-      {result && result.error && (
-        <div style={{ marginTop: "20px", color: "red" }}>
-          <p>Error: {result.error}</p>
+        {/* Right Panel: Interactive Nutrition Results */}
+        <div className="glass-card">
+          {!result ? (
+            <div style={{ textAlign: "center", padding: "42px 14px" }}>
+              <div style={{ fontSize: "2.4rem", marginBottom: "10px" }}>🍽️</div>
+              <h3 style={{ fontSize: "1.1rem", marginBottom: "6px" }}>
+                Ready to scan your meal
+              </h3>
+              <p
+                style={{
+                  fontSize: "0.86rem",
+                  color: "var(--text-muted)",
+                  maxWidth: "340px",
+                  margin: "0 auto",
+                  lineHeight: 1.5,
+                }}
+              >
+                Upload a meal photo or type what you ate. You&apos;ll get an item-by-item
+                breakdown with live gram sliders before logging.
+              </p>
+            </div>
+          ) : (
+            <div>
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "flex-start",
+                  gap: "10px",
+                  flexWrap: "wrap",
+                }}
+              >
+                <div>
+                  <h2 style={{ fontSize: "1.2rem", fontWeight: 800 }}>
+                    {result.dishSummary}
+                  </h2>
+                  <div className="chip-row">
+                    <span className="chip chip-emerald">
+                      Health Score: {result.healthScore}/10
+                    </span>
+                    <span className="chip chip-cyan">
+                      {result.engine === "local-cnn"
+                        ? "Custom CNN"
+                        : result.engine === "gemini-text"
+                        ? "Gemini Text AI"
+                        : "Gemini Vision AI"}
+                    </span>
+                    {result.latencyMs && (
+                      <span className="chip">
+                        {(result.latencyMs / 1000).toFixed(2)}s
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Total Macro Tiles */}
+              <div className="macro-grid-4">
+                <div className="macro-tile">
+                  <div className="macro-tile-lbl">Calories</div>
+                  <div className="macro-tile-val c-cal">{totals.calories}</div>
+                </div>
+                <div className="macro-tile">
+                  <div className="macro-tile-lbl">Protein</div>
+                  <div className="macro-tile-val c-pro">{totals.protein_g}g</div>
+                </div>
+                <div className="macro-tile">
+                  <div className="macro-tile-lbl">Carbs</div>
+                  <div className="macro-tile-val c-carb">{totals.carbs_g}g</div>
+                </div>
+                <div className="macro-tile">
+                  <div className="macro-tile-lbl">Fat</div>
+                  <div className="macro-tile-val c-fat">{totals.fat_g}g</div>
+                </div>
+              </div>
+
+              {/* Editable Multi-Item Sliders */}
+              <div className="item-list">
+                {editableItems.map((item) => {
+                  const m = scaleMacros(item);
+                  const sliderMax = Math.max(500, Math.round(item.grams * 2));
+                  return (
+                    <div key={item.id} className="item-card">
+                      <div className="item-card-top">
+                        <div>
+                          <div className="item-name">{item.name}</div>
+                          <div className="item-note">
+                            {item.portionNote || "Estimated portion"} ·{" "}
+                            {Math.round((item.confidence || 0.9) * 100)}% match
+                          </div>
+                        </div>
+                        {editableItems.length > 1 && (
+                          <button
+                            type="button"
+                            className="btn-danger-sm"
+                            onClick={() => removeItem(item.id)}
+                          >
+                            Remove
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="slider-row">
+                        <input
+                          type="range"
+                          className="gram-slider"
+                          min={10}
+                          max={sliderMax}
+                          step={5}
+                          value={item.grams}
+                          onChange={(e) => updateItemGrams(item.id, e.target.value)}
+                        />
+                        <input
+                          type="number"
+                          className="gram-input"
+                          min={1}
+                          max={2000}
+                          value={item.grams}
+                          onChange={(e) => updateItemGrams(item.id, e.target.value)}
+                        />
+                        <span
+                          style={{
+                            fontSize: "0.8rem",
+                            color: "var(--text-muted)",
+                            fontWeight: 600,
+                          }}
+                        >
+                          g
+                        </span>
+                      </div>
+
+                      <div className="item-mini-macros">
+                        <span className="c-cal">{m.calories} kcal</span>
+                        <span className="c-pro">P: {m.protein_g}g</span>
+                        <span className="c-carb">C: {m.carbs_g}g</span>
+                        <span className="c-fat">F: {m.fat_g}g</span>
+                        {m.fiber_g > 0 && <span>Fiber: {m.fiber_g}g</span>}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {result.aiTip && (
+                <div className="ai-tip-box">
+                  <strong>AI Coach Tip:</strong> {result.aiTip}
+                </div>
+              )}
+
+              {/* Meal Type + Save */}
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "140px 1fr",
+                  gap: "10px",
+                  marginTop: "14px",
+                }}
+              >
+                <select
+                  className="select"
+                  value={mealType}
+                  onChange={(e) => setMealType(e.target.value)}
+                >
+                  <option value="Breakfast">Breakfast</option>
+                  <option value="Lunch">Lunch</option>
+                  <option value="Dinner">Dinner</option>
+                  <option value="Snack">Snack</option>
+                </select>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={handleLogMeal}
+                  disabled={saving || editableItems.length === 0}
+                >
+                  {saving ? "Saving Meal..." : "✅ Log Meal to Dashboard"}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
-      )}
+      </div>
     </div>
   );
 };
