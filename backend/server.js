@@ -10,17 +10,20 @@ const fs = require("fs");
 const { spawn } = require("child_process");
 const { GoogleGenAI } = require("@google/genai");
 
+const auth = require("./middleware/auth");
+const User = require("./models/User");
 const authRoutes = require("./routes/auth");
 const mealRoutes = require("./routes/meals");
+const adminRoutes = require("./routes/admin");
 
 const app = express();
+const DAILY_SCAN_LIMIT = Number(process.env.DAILY_SCAN_LIMIT) || 15;
+const textCache = new Map();
 
 // ---------------- Middleware ----------------
 app.use(express.json({ limit: "10mb" }));
 
-const allowedOrigins = (
-  process.env.FRONTEND_URL || "http://localhost:3000"
-)
+const allowedOrigins = (process.env.FRONTEND_URL || "http://localhost:3000")
   .split(",")
   .map((o) => o.trim());
 
@@ -42,6 +45,55 @@ mongoose
   .then(() => console.log("✅ MongoDB connected"))
   .catch((err) => console.error("❌ MongoDB connection error:", err));
 
+// ---------------- Scan Quota Helpers (15/day for users, Unlimited for Admin) ----------------
+function getTodayIST() {
+  return new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+}
+
+function buildQuotaPayload(user) {
+  const isAdmin = user.role === "admin";
+  const today = getTodayIST();
+  const used = user.lastScanDate === today ? user.dailyScans || 0 : 0;
+  return {
+    used,
+    limit: isAdmin ? null : DAILY_SCAN_LIMIT,
+    remaining: isAdmin ? null : Math.max(0, DAILY_SCAN_LIMIT - used),
+    unlimited: isAdmin,
+    totalScans: user.totalScans || 0,
+  };
+}
+
+function hasQuotaRemaining(user) {
+  if (user.role === "admin") return true;
+  const today = getTodayIST();
+  const used = user.lastScanDate === today ? user.dailyScans || 0 : 0;
+  return used < DAILY_SCAN_LIMIT;
+}
+
+async function consumeScanQuota(user) {
+  const today = getTodayIST();
+  if (user.lastScanDate !== today) {
+    user.dailyScans = 1;
+    user.lastScanDate = today;
+  } else {
+    user.dailyScans = (user.dailyScans || 0) + 1;
+  }
+  user.totalScans = (user.totalScans || 0) + 1;
+  user.lastActiveAt = new Date();
+  await User.updateOne(
+    { _id: user._id },
+    {
+      $set: {
+        dailyScans: user.dailyScans,
+        lastScanDate: user.lastScanDate,
+        totalScans: user.totalScans,
+        lastActiveAt: user.lastActiveAt,
+      },
+    }
+  );
+  return buildQuotaPayload(user);
+}
+
 // ---------------- Gemini Vision Client ----------------
 const ai = process.env.GEMINI_API_KEY
   ? new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY })
@@ -54,10 +106,7 @@ function withTimeout(promise, ms, label) {
   return Promise.race([
     promise,
     new Promise((_, reject) =>
-      setTimeout(
-        () => reject(new Error(`${label} timed out after ${ms / 1000}s`)),
-        ms
-      )
+      setTimeout(() => reject(new Error(`${label} timed out after ${ms / 1000}s`)), ms)
     ),
   ]);
 }
@@ -150,12 +199,14 @@ if (!fs.existsSync(UPLOAD_DIR)) fs.mkdirSync(UPLOAD_DIR);
 // ---------------- Routes ----------------
 app.use("/auth", authRoutes);
 app.use("/meals", mealRoutes);
+app.use("/admin", adminRoutes);
 
 app.get("/", (req, res) => {
   res.json({
     status: "ok",
     service: "NutriTrack 2.0 Hybrid AI API",
     geminiReady: Boolean(ai),
+    googleAuthReady: Boolean(process.env.GOOGLE_CLIENT_ID),
   });
 });
 
@@ -192,8 +243,8 @@ function runLocalCNN(buffer, originalname) {
   });
 }
 
-// ---------------- POST /analyze/food-image (Hybrid AI + Local CNN) ----------------
-app.post("/analyze/food-image", upload.single("image"), async (req, res) => {
+// ---------------- POST /analyze/food-image (Protected + 15/day Quota) ----------------
+app.post("/analyze/food-image", auth, upload.single("image"), async (req, res) => {
   if (!req.file) {
     return res.status(400).json({ message: "No image uploaded" });
   }
@@ -224,6 +275,7 @@ app.post("/analyze/food-image", upload.single("image"), async (req, res) => {
         engine: "local-cnn",
         modelUsed: "Custom TensorFlow CNN (food_model.h5)",
         latencyMs: Date.now() - startTime,
+        scanQuota: buildQuotaPayload(req.userDoc),
         dishSummary: prettyName,
         suggestedMealType: "Lunch",
         items: [
@@ -238,14 +290,20 @@ app.post("/analyze/food-image", upload.single("image"), async (req, res) => {
         healthScore: 7,
         aiTip:
           "Classified via custom 11-class TensorFlow CNN. Switch to Vision AI for automatic portion weights & multi-item plates.",
-        // Backward-compatible fields
         label: cnnOut.label,
         confidence: cnnOut.confidence,
         nutrition: per100g,
       });
     }
 
-    // Default: Gemini Multimodal Vision AI
+    // Check daily Gemini AI scan limit before calling API
+    if (!hasQuotaRemaining(req.userDoc)) {
+      return res.status(429).json({
+        message: `Daily AI scan limit (${DAILY_SCAN_LIMIT}/day) reached. Resets at midnight IST.`,
+        scanQuota: buildQuotaPayload(req.userDoc),
+      });
+    }
+
     const contents = [
       {
         inlineData: {
@@ -262,9 +320,11 @@ app.post("/analyze/food-image", upload.single("image"), async (req, res) => {
       return res.status(422).json({
         isFood: false,
         message: data.error || "No food detected in this photo. Try a clearer meal shot!",
+        scanQuota: buildQuotaPayload(req.userDoc),
       });
     }
 
+    const updatedQuota = await consumeScanQuota(req.userDoc);
     const items = Array.isArray(data.items) ? data.items : [];
     const primary = items[0];
 
@@ -273,6 +333,7 @@ app.post("/analyze/food-image", upload.single("image"), async (req, res) => {
       engine: "gemini-vision",
       modelUsed,
       latencyMs: Date.now() - startTime,
+      scanQuota: updatedQuota,
       dishSummary: data.dishSummary || primary?.name || "Detected Meal",
       suggestedMealType: data.suggestedMealType || "Lunch",
       items: items.map((it) => ({
@@ -290,7 +351,6 @@ app.post("/analyze/food-image", upload.single("image"), async (req, res) => {
       })),
       healthScore: Math.min(10, Math.max(1, Math.round(Number(data.healthScore) || 7))),
       aiTip: data.aiTip || "Balanced meal logged—stay hydrated throughout the day!",
-      // Backward-compatible fields
       label: data.dishSummary || primary?.name || "meal",
       confidence: primary?.confidence || 0.92,
       nutrition: primary?.per100g || {},
@@ -303,8 +363,8 @@ app.post("/analyze/food-image", upload.single("image"), async (req, res) => {
   }
 });
 
-// ---------------- POST /analyze/text (Quick Natural-Language Meal Logger) ----------------
-app.post("/analyze/text", async (req, res) => {
+// ---------------- POST /analyze/text (Protected + 15/day Quota) ----------------
+app.post("/analyze/text", auth, async (req, res) => {
   const { query } = req.body;
   if (!query || !query.trim()) {
     return res.status(400).json({ message: "Please describe what you ate." });
@@ -317,7 +377,15 @@ app.post("/analyze/text", async (req, res) => {
     return res.json({
       ...textCache.get(normalized),
       cached: true,
+      scanQuota: buildQuotaPayload(req.userDoc),
       latencyMs: Date.now() - startTime,
+    });
+  }
+
+  if (!hasQuotaRemaining(req.userDoc)) {
+    return res.status(429).json({
+      message: `Daily AI scan limit (${DAILY_SCAN_LIMIT}/day) reached. Resets at midnight IST.`,
+      scanQuota: buildQuotaPayload(req.userDoc),
     });
   }
 
@@ -331,6 +399,7 @@ Schema:
       TEXT_MODELS
     );
 
+    const updatedQuota = await consumeScanQuota(req.userDoc);
     const payload = {
       ...data,
       engine: "gemini-text",
@@ -342,6 +411,7 @@ Schema:
 
     return res.json({
       ...payload,
+      scanQuota: updatedQuota,
       latencyMs: Date.now() - startTime,
     });
   } catch (err) {

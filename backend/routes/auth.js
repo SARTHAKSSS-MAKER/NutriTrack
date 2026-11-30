@@ -2,16 +2,44 @@ const express = require("express");
 const router = express.Router();
 const bcrypt = require("bcrypt");
 const jwt = require("jsonwebtoken");
+const { OAuth2Client } = require("google-auth-library");
 const User = require("../models/User");
 const Meal = require("../models/Meal");
 const auth = require("../middleware/auth");
 
 const JWT_SECRET = process.env.JWT_SECRET || "devsecret";
+const DAILY_SCAN_LIMIT = Number(process.env.DAILY_SCAN_LIMIT) || 15;
+const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
+
+const getTodayIST = () =>
+  new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+
+const isAdminEmail = (email) => {
+  const adminEmail = (process.env.ADMIN_EMAIL || "").trim().toLowerCase();
+  return Boolean(adminEmail && email.trim().toLowerCase() === adminEmail);
+};
+
+const getScanQuota = (user) => {
+  const isAdmin = user.role === "admin";
+  const today = getTodayIST();
+  const used = user.lastScanDate === today ? user.dailyScans || 0 : 0;
+  return {
+    used,
+    limit: isAdmin ? null : DAILY_SCAN_LIMIT,
+    remaining: isAdmin ? null : Math.max(0, DAILY_SCAN_LIMIT - used),
+    unlimited: isAdmin,
+    totalScans: user.totalScans || 0,
+  };
+};
 
 const formatUser = (user) => ({
   id: user._id,
   name: user.name,
   email: user.email,
+  avatar: user.avatar || "",
+  role: user.role || "user",
+  authProvider: user.authProvider || "local",
+  scanQuota: getScanQuota(user),
   age: user.age || null,
   gender: user.gender || "male",
   height: user.height || null,
@@ -37,7 +65,7 @@ router.post("/signup", async (req, res) => {
     const normalizedEmail = email.trim().toLowerCase();
     const existingUser = await User.findOne({ email: normalizedEmail });
     if (existingUser) {
-      return res.status(400).json({ message: "User already exists" });
+      return res.status(400).json({ message: "User already exists. Please login instead." });
     }
 
     const hashedPassword = await bcrypt.hash(password, 10);
@@ -45,6 +73,9 @@ router.post("/signup", async (req, res) => {
       name: name.trim(),
       email: normalizedEmail,
       password: hashedPassword,
+      authProvider: "local",
+      role: isAdminEmail(normalizedEmail) ? "admin" : "user",
+      lastActiveAt: new Date(),
     });
 
     const token = jwt.sign({ id: user._id }, JWT_SECRET, { expiresIn: "7d" });
@@ -63,17 +94,92 @@ router.post("/login", async (req, res) => {
       return res.status(400).json({ message: "All fields required" });
     }
 
-    const user = await User.findOne({ email: email.trim().toLowerCase() });
+    const normalizedEmail = email.trim().toLowerCase();
+    const user = await User.findOne({ email: normalizedEmail });
     if (!user) return res.status(400).json({ message: "Invalid credentials" });
+
+    if (user.isBanned) {
+      return res.status(403).json({ message: "This account has been suspended." });
+    }
+
+    if (!user.password) {
+      return res.status(400).json({
+        message: "This account uses Google Sign-In. Please click Continue with Google.",
+      });
+    }
 
     const match = await bcrypt.compare(password, user.password);
     if (!match) return res.status(400).json({ message: "Invalid credentials" });
+
+    if (isAdminEmail(user.email) && user.role !== "admin") {
+      user.role = "admin";
+    }
+    user.lastActiveAt = new Date();
+    await user.save();
 
     const token = jwt.sign({ id: user._id }, JWT_SECRET, { expiresIn: "7d" });
     res.json({ token, user: formatUser(user) });
   } catch (err) {
     console.error("Login error:", err);
     res.status(500).json({ message: "Server error" });
+  }
+});
+
+// POST /auth/google — Real Google OAuth 2.0 Sign-In / Sign-Up
+router.post("/google", async (req, res) => {
+  try {
+    const { credential } = req.body;
+    if (!credential) {
+      return res.status(400).json({ message: "Missing Google credential token" });
+    }
+    if (!process.env.GOOGLE_CLIENT_ID) {
+      return res.status(500).json({ message: "GOOGLE_CLIENT_ID is not configured on server" });
+    }
+
+    const ticket = await googleClient.verifyIdToken({
+      idToken: credential,
+      audience: process.env.GOOGLE_CLIENT_ID,
+    });
+
+    const payload = ticket.getPayload();
+    if (!payload || !payload.email || !payload.email_verified) {
+      return res.status(401).json({ message: "Google account email is not verified" });
+    }
+
+    const normalizedEmail = payload.email.trim().toLowerCase();
+    const shouldBeAdmin = isAdminEmail(normalizedEmail);
+
+    let user = await User.findOne({
+      $or: [{ googleId: payload.sub }, { email: normalizedEmail }],
+    });
+
+    if (user) {
+      if (user.isBanned) {
+        return res.status(403).json({ message: "This account has been suspended." });
+      }
+      user.googleId = payload.sub;
+      if (payload.picture) user.avatar = payload.picture;
+      if (user.authProvider === "local") user.authProvider = "both";
+      if (shouldBeAdmin) user.role = "admin";
+      user.lastActiveAt = new Date();
+      await user.save();
+    } else {
+      user = await User.create({
+        name: payload.name || normalizedEmail.split("@")[0],
+        email: normalizedEmail,
+        googleId: payload.sub,
+        avatar: payload.picture || "",
+        authProvider: "google",
+        role: shouldBeAdmin ? "admin" : "user",
+        lastActiveAt: new Date(),
+      });
+    }
+
+    const token = jwt.sign({ id: user._id }, JWT_SECRET, { expiresIn: "7d" });
+    res.json({ token, user: formatUser(user) });
+  } catch (err) {
+    console.error("Google auth error:", err.message);
+    res.status(401).json({ message: "Google sign-in verification failed. Please try again." });
   }
 });
 
@@ -89,6 +195,8 @@ router.post("/demo", async (req, res) => {
         name: "Demo Athlete",
         email: demoEmail,
         password: hashedPassword,
+        authProvider: "local",
+        role: "user",
         goalType: "cut",
         dailyGoals: {
           calories: 2200,
@@ -99,7 +207,6 @@ router.post("/demo", async (req, res) => {
       });
     }
 
-    // Ensure today has sample meals so dashboard rings & charts are populated
     const startOfToday = new Date();
     startOfToday.setHours(0, 0, 0, 0);
     const todayCount = await Meal.countDocuments({
@@ -196,7 +303,6 @@ router.post("/demo", async (req, res) => {
           engine: "gemini-vision",
           date: daysAgo(0, 13),
         },
-        // Past 5 days for 7-day trend chart
         {
           userId: user._id,
           mealType: "Dinner",
@@ -251,6 +357,9 @@ router.post("/demo", async (req, res) => {
 
       await Meal.insertMany(seedMeals);
     }
+
+    user.lastActiveAt = new Date();
+    await user.save();
 
     const token = jwt.sign({ id: user._id }, JWT_SECRET, { expiresIn: "7d" });
     res.json({ token, user: formatUser(user) });
@@ -310,4 +419,5 @@ router.put("/goals", auth, async (req, res) => {
     res.status(500).json({ message: "Failed to update goals" });
   }
 });
+
 module.exports = router;
