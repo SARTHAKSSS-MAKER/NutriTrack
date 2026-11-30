@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { Link } from "react-router-dom";
+import { GoogleLogin } from "@react-oauth/google";
 import { api } from "../api";
 
 const Signup = ({ onAuthSuccess }) => {
@@ -7,6 +8,7 @@ const Signup = ({ onAuthSuccess }) => {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
   const [error, setError] = useState("");
 
   const handleSubmit = async (e) => {
@@ -23,6 +25,25 @@ const Signup = ({ onAuthSuccess }) => {
     }
   };
 
+  const handleGoogleSuccess = async (credentialResponse) => {
+    if (!credentialResponse?.credential) {
+      setError("Google did not return a sign-in token. Please try again.");
+      return;
+    }
+    setError("");
+    setGoogleLoading(true);
+    try {
+      const data = await api.googleLogin(credentialResponse.credential);
+      onAuthSuccess(data);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setGoogleLoading(false);
+    }
+  };
+
+  const busy = loading || googleLoading;
+
   return (
     <div className="auth-wrapper">
       <div className="glass-card auth-card">
@@ -38,7 +59,30 @@ const Signup = ({ onAuthSuccess }) => {
           </div>
         )}
 
-        <form onSubmit={handleSubmit} style={{ marginTop: "18px" }}>
+        <div className="google-auth-wrap">
+          {process.env.REACT_APP_GOOGLE_CLIENT_ID ? (
+            <GoogleLogin
+              onSuccess={handleGoogleSuccess}
+              onError={() => setError("Google Sign-Up failed. Please try again.")}
+              theme="filled_black"
+              shape="pill"
+              size="large"
+              text="signup_with"
+              width="320"
+            />
+          ) : (
+            <p className="google-missing-note">
+              Set <code>REACT_APP_GOOGLE_CLIENT_ID</code> in <code>frontend/.env</code> and restart React.
+            </p>
+          )}
+          {googleLoading && (
+            <span className="google-status-text">Creating your Google account...</span>
+          )}
+        </div>
+
+        <div className="divider">or sign up with email</div>
+
+        <form onSubmit={handleSubmit}>
           <div className="form-group">
             <label className="form-label">Full Name</label>
             <input
@@ -79,7 +123,7 @@ const Signup = ({ onAuthSuccess }) => {
           <button
             type="submit"
             className="btn btn-primary btn-full"
-            disabled={loading}
+            disabled={busy}
           >
             {loading ? "Creating account..." : "Get Started"}
           </button>

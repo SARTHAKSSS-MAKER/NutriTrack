@@ -3,6 +3,8 @@ import { Link, NavLink } from "react-router-dom";
 import Time3DAccent from "./Time3DAccent";
 
 const Navbar = ({ user, onLogout }) => {
+  const isAdmin = user?.role === "admin";
+
   return (
     <>
       <header className="topbar">
@@ -27,6 +29,14 @@ const Navbar = ({ user, onLogout }) => {
             >
               AI Scanner
             </NavLink>
+            {isAdmin && (
+              <NavLink
+                to="/admin"
+                className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}
+              >
+                🛡️ Admin
+              </NavLink>
+            )}
           </nav>
         )}
 
@@ -37,7 +47,25 @@ const Navbar = ({ user, onLogout }) => {
 
           {user ? (
             <>
-              <span className="user-pill">Hi, {user.name?.split(" ")[0]}</span>
+              <span
+                className="user-pill"
+                style={{ display: "inline-flex", alignItems: "center", gap: "7px" }}
+              >
+                {user.avatar && (
+                  <img
+                    src={user.avatar}
+                    alt={user.name}
+                    referrerPolicy="no-referrer"
+                    style={{
+                      width: "20px",
+                      height: "20px",
+                      borderRadius: "50%",
+                      objectFit: "cover",
+                    }}
+                  />
+                )}
+                Hi, {user.name?.split(" ")[0]}
+              </span>
               <button
                 type="button"
                 className="btn btn-ghost desktop-only"
@@ -80,6 +108,17 @@ const Navbar = ({ user, onLogout }) => {
             <span style={{ fontSize: "1.15rem" }}>📸</span>
             <span>Scan</span>
           </NavLink>
+          {isAdmin && (
+            <NavLink
+              to="/admin"
+              className={({ isActive }) =>
+                `mobile-nav-item ${isActive ? "active" : ""}`
+              }
+            >
+              <span style={{ fontSize: "1.15rem" }}>🛡️</span>
+              <span>Admin</span>
+            </NavLink>
+          )}
           <button type="button" className="mobile-nav-item" onClick={onLogout}>
             <span style={{ fontSize: "1.15rem" }}>🚪</span>
             <span>Logout</span>

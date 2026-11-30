@@ -1,4 +1,4 @@
-import CameraModal from "./CameraModal";  
+import CameraModal from "./CameraModal";
 import React, { useState, useRef, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api";
@@ -49,7 +49,7 @@ const compressImage = (file, maxWidth = 768, quality = 0.72) =>
     img.src = url;
   });
 
-const UploadFood = () => {
+const UploadFood = ({ user, onUserUpdate }) => {
   const [showCamera, setShowCamera] = useState(false);
   const navigate = useNavigate();
   const galleryRef = useRef(null);
@@ -69,6 +69,15 @@ const UploadFood = () => {
   const [editableItems, setEditableItems] = useState([]);
   const [mealType, setMealType] = useState("Lunch");
 
+  const isAdmin = user?.role === "admin";
+  const scanQuota = user?.scanQuota || {
+    used: 0,
+    limit: isAdmin ? null : 15,
+    remaining: isAdmin ? null : 15,
+    unlimited: isAdmin,
+  };
+  const isQuotaEmpty = !scanQuota.unlimited && scanQuota.remaining <= 0;
+
   const handleFileSelect = (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -82,6 +91,9 @@ const UploadFood = () => {
 
   const applyAnalysisResponse = (data) => {
     setResult(data);
+    if (data?.scanQuota && onUserUpdate && user) {
+      onUserUpdate({ ...user, scanQuota: data.scanQuota });
+    }
     setMealType(
       ["Breakfast", "Lunch", "Dinner", "Snack"].includes(data.suggestedMealType)
         ? data.suggestedMealType
@@ -207,13 +219,38 @@ const UploadFood = () => {
 
   return (
     <div>
-      <div className="page-header">
+      <div
+        className="page-header"
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "flex-start",
+          flexWrap: "wrap",
+          gap: "12px",
+        }}
+      >
         <div>
           <h1 className="page-title">AI Meal Scanner</h1>
           <p className="page-subtitle">
             Auto-detect every dish, estimate portion weights, and fine-tune grams live.
           </p>
         </div>
+
+        <span
+          className={`quota-pill ${
+            scanQuota.unlimited
+              ? "quota-admin"
+              : isQuotaEmpty
+              ? "quota-empty"
+              : ""
+          }`}
+        >
+          {scanQuota.unlimited
+            ? "∞ Unlimited AI Scans (Admin)"
+            : isQuotaEmpty
+            ? `0 / ${scanQuota.limit || 15} AI scans left · Resets midnight IST`
+            : `⚡ ${scanQuota.remaining} / ${scanQuota.limit || 15} AI scans left today`}
+        </span>
       </div>
 
       {/* Mode Switcher */}
@@ -285,9 +322,13 @@ const UploadFood = () => {
                 type="button"
                 className="btn btn-primary btn-full"
                 onClick={handleAnalyze}
-                disabled={analyzing}
+                disabled={analyzing || isQuotaEmpty}
               >
-                {analyzing ? "Analyzing Macros..." : "⚡ Calculate Nutrition"}
+                {analyzing
+                  ? "Analyzing Macros..."
+                  : isQuotaEmpty
+                  ? "Daily Limit Reached (Resets Midnight IST)"
+                  : "⚡ Calculate Nutrition"}
               </button>
             </div>
           ) : (
@@ -361,12 +402,14 @@ const UploadFood = () => {
                 className="btn btn-primary btn-full"
                 style={{ marginTop: "12px" }}
                 onClick={handleAnalyze}
-                disabled={analyzing || !image}
+                disabled={analyzing || !image || (mode === "ai" && isQuotaEmpty)}
               >
                 {analyzing
                   ? "Scanning Plate..."
                   : mode === "cnn"
                   ? "🧠 Analyze with Local CNN"
+                  : isQuotaEmpty
+                  ? "Daily Limit Reached (Use Local CNN)"
                   : "✨ Analyze with Vision AI"}
               </button>
             </div>
@@ -552,7 +595,10 @@ const UploadFood = () => {
               </div>
             </div>
           )}
-        </div>{showCamera && (
+        </div>
+      </div>
+
+      {showCamera && (
         <CameraModal
           onCapture={(file) => {
             setShowCamera(false);
@@ -564,14 +610,13 @@ const UploadFood = () => {
           onClose={() => setShowCamera(false)}
           onFallback={() => {
             setShowCamera(false);
-           const fallbackInput =
-  document.querySelector('input[capture]') ||
-  document.querySelector('input[type="file"]');
-if (fallbackInput) fallbackInput.click();
+            const fallbackInput =
+              document.querySelector("input[capture]") ||
+              document.querySelector('input[type="file"]');
+            if (fallbackInput) fallbackInput.click();
           }}
         />
       )}
-    </div>
     </div>
   );
 };
