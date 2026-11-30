@@ -52,6 +52,11 @@ export const api = {
     request("/auth/login", { method: "POST", body: JSON.stringify(payload) }),
   signup: (payload) =>
     request("/auth/signup", { method: "POST", body: JSON.stringify(payload) }),
+  googleLogin: (credential) =>
+    request("/auth/google", {
+      method: "POST",
+      body: JSON.stringify({ credential }),
+    }),
   demoLogin: () => request("/auth/demo", { method: "POST" }),
   getMe: () => request("/auth/me"),
   updateGoals: (payload) =>
@@ -76,4 +81,18 @@ export const api = {
   getTodayMeals: () => request("/meals/today"),
   getHistory: () => request("/meals/history"),
   deleteMeal: (id) => request(`/meals/${id}`, { method: "DELETE" }),
+
+  // Admin Command Center (RBAC protected on backend)
+  adminOverview: () => request("/admin/overview"),
+  adminUsers: (search = "") =>
+    request(
+      `/admin/users${search ? `?search=${encodeURIComponent(search)}` : ""}`
+    ),
+  adminUserMeals: (id) => request(`/admin/users/${id}/meals`),
+  adminResetQuota: (id) =>
+    request(`/admin/users/${id}/reset-quota`, { method: "POST" }),
+  adminToggleBan: (id) =>
+    request(`/admin/users/${id}/ban`, { method: "PATCH" }),
+  adminDeleteUser: (id) =>
+    request(`/admin/users/${id}`, { method: "DELETE" }),
 };
