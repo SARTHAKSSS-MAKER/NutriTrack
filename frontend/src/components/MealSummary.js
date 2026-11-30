@@ -202,24 +202,9 @@ const MealSummary = ({ user, onUserUpdate }) => {
   const isOver = remaining < 0;
 
   const macroRows = [
-    {
-      label: "Protein",
-      val: summary.protein_g,
-      goal: goals.protein_g || 150,
-      color: "#ff6b4a",
-    },
-    {
-      label: "Carbs",
-      val: summary.carbs_g,
-      goal: goals.carbs_g || 220,
-      color: "#2dd4bf",
-    },
-    {
-      label: "Fat",
-      val: summary.fat_g,
-      goal: goals.fat_g || 70,
-      color: "#fbbf24",
-    },
+    { label: "Protein", val: summary.protein_g, goal: goals.protein_g || 150, color: "#5bc0be" },
+    { label: "Carbs", val: summary.carbs_g, goal: goals.carbs_g || 220, color: "#60a5fa" },
+    { label: "Fat", val: summary.fat_g, goal: goals.fat_g || 70, color: "#a78bfa" },
   ];
 
   const chartMax = Math.max(
@@ -327,8 +312,8 @@ const MealSummary = ({ user, onUserUpdate }) => {
                   <svg width="156" height="156" viewBox="0 0 156 156">
                     <defs>
                       <linearGradient id="coralGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-                        <stop offset="0%" stopColor={isOver ? "#fb7185" : "#ff6b4a"} />
-                        <stop offset="100%" stopColor={isOver ? "#e11d48" : "#fb923c"} />
+                        <stop offset="0%" stopColor={isOver ? "#fb7185" : "#5bc0be"} />
+                        <stop offset="100%" stopColor={isOver ? "#e11d48" : "#38bdf8"} />
                       </linearGradient>
                     </defs>
                     <circle
@@ -434,15 +419,14 @@ const MealSummary = ({ user, onUserUpdate }) => {
                   const val = Math.round(day[chartMetric] || 0);
                   const pct = Math.max(val > 0 ? 8 : 0, Math.round((val / chartMax) * 100));
                   const isToday = idx === history.length - 1;
-                  const barBg =
+                 const barBg =
                     chartMetric === "calories"
                       ? isToday
-                        ? "linear-gradient(180deg, #ff6b4a, #fb923c)"
-                        : "rgba(255, 107, 74, 0.5)"
+                        ? "linear-gradient(180deg, #5bc0be, #38bdf8)"
+                        : "rgba(91, 192, 190, 0.5)"
                       : isToday
-                      ? "linear-gradient(180deg, #2dd4bf, #14b8a6)"
-                      : "rgba(45, 212, 191, 0.45)";
-
+                      ? "linear-gradient(180deg, #60a5fa, #818cf8)"
+                      : "rgba(96, 165, 250, 0.45)";
                   return (
                     <div key={day.date} className="chart-col">
                       <span className="chart-val">{val || "-"}</span>

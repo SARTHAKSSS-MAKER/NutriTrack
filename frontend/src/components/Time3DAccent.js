@@ -5,8 +5,8 @@ function getTimePhase(hour) {
     return {
       phase: "Morning",
       badge: "AM Fuel",
-      accent: "#ff7e5f",
-      secondary: "#fbbf24",
+      accent: "#5bc0be",
+      secondary: "#38bdf8",
       tiltX: 18,
       tiltY: -20,
       speed: "7s",
@@ -16,8 +16,8 @@ function getTimePhase(hour) {
     return {
       phase: "Afternoon",
       badge: "Peak Day",
-      accent: "#ff6b4a",
-      secondary: "#fb923c",
+      accent: "#6fffe9",
+      secondary: "#3b82f6",
       tiltX: 24,
       tiltY: 16,
       speed: "6s",
@@ -27,8 +27,8 @@ function getTimePhase(hour) {
     return {
       phase: "Evening",
       badge: "Wind Down",
-      accent: "#f97316",
-      secondary: "#e11d48",
+      accent: "#38bdf8",
+      secondary: "#818cf8",
       tiltX: 14,
       tiltY: 24,
       speed: "8.5s",
@@ -37,8 +37,8 @@ function getTimePhase(hour) {
   return {
     phase: "Night",
     badge: "Late Log",
-    accent: "#fb7185",
-    secondary: "#8b5cf6",
+    accent: "#5bc0be",
+    secondary: "#a78bfa",
     tiltX: 10,
     tiltY: -14,
     speed: "11s",
