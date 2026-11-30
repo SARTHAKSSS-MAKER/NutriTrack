@@ -1,3 +1,5 @@
+const dns = require("dns");
+dns.setDefaultResultOrder("ipv4first");
 require("dotenv").config();
 const express = require("express");
 const cors = require("cors");
@@ -45,17 +47,8 @@ const ai = process.env.GEMINI_API_KEY
   ? new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY })
   : null;
 
-const VISION_MODELS = [
-  "gemini-2.5-flash",
-  "gemini-2.5-flash-lite",
-  "gemini-2.0-flash",
-];
-
-const TEXT_MODELS = [
-  "gemini-2.5-flash-lite",
-  "gemini-2.5-flash",
-  "gemini-2.0-flash",
-];
+const VISION_MODELS = ["gemini-3.5-flash-lite", "gemini-4-hydrogen"];
+const TEXT_MODELS = ["gemini-3.5-flash-lite", "gemini-4-hydrogen"];
 
 function withTimeout(promise, ms, label) {
   return Promise.race([
@@ -69,7 +62,6 @@ function withTimeout(promise, ms, label) {
   ]);
 }
 
-// Helper: call Gemini with thinking disabled for low-latency JSON extraction
 async function generateStructuredJSON(contents, models = VISION_MODELS) {
   if (!ai) {
     throw new Error("GEMINI_API_KEY is missing in backend/.env");
@@ -77,20 +69,20 @@ async function generateStructuredJSON(contents, models = VISION_MODELS) {
 
   let lastError;
   for (const model of models) {
+    const t0 = Date.now();
     try {
-      console.log(`🤖 Calling Gemini model: ${model}`);
+      console.log(`🤖 Calling ${model}...`);
       const config = {
         responseMimeType: "application/json",
-        temperature: 0.2,
+        maxOutputTokens: 700,
+        thinkingConfig: {
+          thinkingLevel: model === "gemini-3.5-flash-lite" ? "minimal" : "low",
+        },
       };
-      // Disable hidden thinking tokens on 2.5 models for 3x faster responses
-      if (model.startsWith("gemini-2.5")) {
-        config.thinkingConfig = { thinkingBudget: 0 };
-      }
 
       const response = await withTimeout(
         ai.models.generateContent({ model, contents, config }),
-        15000,
+        10000,
         model
       );
 
@@ -101,9 +93,10 @@ async function generateStructuredJSON(contents, models = VISION_MODELS) {
         .replace(/```$/i, "")
         .trim();
 
+      console.log(`✅ ${model} finished in ${Date.now() - t0}ms`);
       return { data: JSON.parse(cleaned), modelUsed: model };
     } catch (err) {
-      console.warn(`⚠️ Model ${model} failed:`, err.message);
+      console.warn(`⚠️ ${model} failed in ${Date.now() - t0}ms:`, err.message);
       lastError = err;
     }
   }
@@ -317,39 +310,45 @@ app.post("/analyze/text", async (req, res) => {
     return res.status(400).json({ message: "Please describe what you ate." });
   }
 
+  const normalized = query.trim().toLowerCase();
   const startTime = Date.now();
-  try {
-    const prompt = `You are a precision sports nutritionist. Parse this meal description into structured nutrition data using USDA / Indian (IFCT) nutrition values:
-"${query.trim()}"
 
-Return ONLY valid JSON with this exact format:
-{
-  "isFood": true,
-  "dishSummary": "Short meal title",
-  "suggestedMealType": "Breakfast | Lunch | Dinner | Snack",
-  "items": [
-    {
-      "name": "Item name",
-      "estimatedGrams": 200,
-      "portionNote": "e.g., 200g boiled / 3 whole eggs / 2 chapatis",
-      "per100g": { "calories": 165, "protein_g": 31, "carbs_g": 0, "fat_g": 3.6, "fiber_g": 0 },
-      "confidence": 0.96
-    }
-  ],
-  "healthScore": 8,
-  "aiTip": "One concise nutrition tip (max 22 words)."
-}`;
-
-    const { data, modelUsed } = await generateStructuredJSON([{ text: prompt }], TEXT_MODELS);
+  if (textCache.has(normalized)) {
     return res.json({
+      ...textCache.get(normalized),
+      cached: true,
+      latencyMs: Date.now() - startTime,
+    });
+  }
+
+  try {
+    const prompt = `Return ONLY valid JSON with USDA/Indian (IFCT) nutrition for: "${query.trim()}".
+Schema:
+{"isFood":true,"dishSummary":"short title","suggestedMealType":"Breakfast|Lunch|Dinner|Snack","items":[{"name":"item","estimatedGrams":200,"portionNote":"e.g. 6 whole eggs","per100g":{"calories":155,"protein_g":13,"carbs_g":1.1,"fat_g":11,"fiber_g":0},"confidence":0.96}],"healthScore":8,"aiTip":"1 short tip (max 18 words)"}`;
+
+    const { data, modelUsed } = await generateStructuredJSON(
+      [{ text: prompt }],
+      TEXT_MODELS
+    );
+
+    const payload = {
       ...data,
       engine: "gemini-text",
       modelUsed,
+    };
+
+    if (textCache.size > 100) textCache.clear();
+    textCache.set(normalized, payload);
+
+    return res.json({
+      ...payload,
       latencyMs: Date.now() - startTime,
     });
   } catch (err) {
     console.error("❌ Text analysis error:", err);
-    return res.status(500).json({ message: "Failed to analyze meal text." });
+    return res.status(500).json({
+      message: err.message || "Failed to analyze meal text.",
+    });
   }
 });
 

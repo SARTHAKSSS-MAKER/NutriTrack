@@ -12,6 +12,11 @@ const formatUser = (user) => ({
   id: user._id,
   name: user.name,
   email: user.email,
+  age: user.age || null,
+  gender: user.gender || "male",
+  height: user.height || null,
+  weight: user.weight || null,
+  activityLevel: user.activityLevel || "moderate",
   goalType: user.goalType || "cut",
   dailyGoals: user.dailyGoals || {
     calories: 2200,
@@ -266,30 +271,43 @@ router.get("/me", auth, async (req, res) => {
   }
 });
 
-// PUT /auth/goals — Update custom daily macro targets
+// PUT /auth/goals — Update body stats + custom daily macro targets
 router.put("/goals", auth, async (req, res) => {
   try {
-    const { calories, protein_g, carbs_g, fat_g, goalType } = req.body;
-    const user = await User.findByIdAndUpdate(
-      req.user.id,
-      {
-        ...(goalType && { goalType }),
-        dailyGoals: {
-          calories: Math.max(800, Number(calories) || 2200),
-          protein_g: Math.max(30, Number(protein_g) || 150),
-          carbs_g: Math.max(20, Number(carbs_g) || 220),
-          fat_g: Math.max(15, Number(fat_g) || 70),
-        },
-      },
-      { new: true }
-    );
+    const {
+      calories,
+      protein_g,
+      carbs_g,
+      fat_g,
+      goalType,
+      age,
+      gender,
+      height,
+      weight,
+      activityLevel,
+    } = req.body;
 
+    const update = {
+      ...(goalType && { goalType }),
+      ...(age !== undefined && age !== "" && { age: Number(age) }),
+      ...(gender && { gender }),
+      ...(height !== undefined && height !== "" && { height: Number(height) }),
+      ...(weight !== undefined && weight !== "" && { weight: Number(weight) }),
+      ...(activityLevel && { activityLevel }),
+      dailyGoals: {
+        calories: Math.max(1000, Number(calories) || 2200),
+        protein_g: Math.max(30, Number(protein_g) || 150),
+        carbs_g: Math.max(20, Number(carbs_g) || 220),
+        fat_g: Math.max(15, Number(fat_g) || 70),
+      },
+    };
+
+    const user = await User.findByIdAndUpdate(req.user.id, update, { new: true });
     if (!user) return res.status(404).json({ message: "User not found" });
-    res.json({ message: "Goals updated", user: formatUser(user) });
+    res.json({ message: "Profile & goals updated", user: formatUser(user) });
   } catch (err) {
     console.error("Update goals error:", err);
     res.status(500).json({ message: "Failed to update goals" });
   }
 });
-
 module.exports = router;

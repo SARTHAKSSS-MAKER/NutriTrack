@@ -6,12 +6,17 @@ const userSchema = new mongoose.Schema(
     email: { type: String, required: true, unique: true },
     password: { type: String, required: true },
     age: { type: Number },
-    gender: { type: String },
+    gender: { type: String, enum: ["male", "female", "other"], default: "male" },
     height: { type: Number }, // cm
     weight: { type: Number }, // kg
+    activityLevel: {
+      type: String,
+      enum: ["sedentary", "light", "moderate", "active"],
+      default: "moderate",
+    },
     goalType: {
       type: String,
-      enum: ["cut", "maintain", "bulk"],
+      enum: ["cut", "recomp", "maintain", "bulk"],
       default: "cut",
     },
     dailyGoals: {

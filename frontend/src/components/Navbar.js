@@ -1,5 +1,6 @@
 import React from "react";
 import { Link, NavLink } from "react-router-dom";
+import Time3DAccent from "./Time3DAccent";
 
 const Navbar = ({ user, onLogout }) => {
   return (
@@ -8,7 +9,7 @@ const Navbar = ({ user, onLogout }) => {
         <Link to="/" className="brand">
           <span className="brand-mark">N</span>
           <span>NutriTrack</span>
-          <span className="brand-badge">2.0 AI</span>
+          <span className="brand-badge">2.0</span>
         </Link>
 
         {user && (
@@ -30,13 +31,17 @@ const Navbar = ({ user, onLogout }) => {
         )}
 
         <div className="nav-right">
+          <div className="desktop-only">
+            <Time3DAccent />
+          </div>
+
           {user ? (
             <>
               <span className="user-pill">Hi, {user.name?.split(" ")[0]}</span>
               <button
                 type="button"
-                className="btn btn-ghost"
-                style={{ padding: "8px 14px", fontSize: "0.84rem" }}
+                className="btn btn-ghost desktop-only"
+                style={{ minHeight: "36px", padding: "7px 13px", fontSize: "0.82rem" }}
                 onClick={onLogout}
               >
                 Logout
@@ -46,7 +51,7 @@ const Navbar = ({ user, onLogout }) => {
             <Link
               to="/login"
               className="btn btn-primary"
-              style={{ padding: "8px 16px", fontSize: "0.84rem" }}
+              style={{ minHeight: "36px", padding: "7px 14px", fontSize: "0.82rem" }}
             >
               Sign In
             </Link>
@@ -73,7 +78,7 @@ const Navbar = ({ user, onLogout }) => {
             }
           >
             <span style={{ fontSize: "1.15rem" }}>📸</span>
-            <span>Scan Meal</span>
+            <span>Scan</span>
           </NavLink>
           <button type="button" className="mobile-nav-item" onClick={onLogout}>
             <span style={{ fontSize: "1.15rem" }}>🚪</span>

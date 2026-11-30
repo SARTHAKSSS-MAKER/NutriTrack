@@ -1,3 +1,4 @@
+import CameraModel from "./CameraModal";  
 import React, { useState, useRef, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api";
@@ -22,7 +23,7 @@ const scaleMacros = (item) => {
   };
 };
 
-const compressImage = (file, maxWidth = 1024, quality = 0.8) =>
+const compressImage = (file, maxWidth = 768, quality = 0.72) =>
   new Promise((resolve) => {
     const img = new Image();
     const url = URL.createObjectURL(file);
@@ -550,8 +551,23 @@ const UploadFood = () => {
               </div>
             </div>
           )}
-        </div>
-      </div>
+        </div>{showCamera && (
+        <CameraModal
+          onCapture={(file) => {
+            setShowCamera(false);
+            setImage(file);
+            setPreview(URL.createObjectURL(file));
+            setResult(null);
+            setError("");
+          }}
+          onClose={() => setShowCamera(false)}
+          onFallback={() => {
+            setShowCamera(false);
+            cameraInputRef.current?.click();
+          }}
+        />
+      )}
+    </div>
     </div>
   );
 };

@@ -1,11 +1,18 @@
-import React, { useEffect, useState, useCallback } from "react";
+import React, { useEffect, useState, useCallback, useMemo } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api";
+import Time3DAccent from "./Time3DAccent";
+import {
+  calculateBodySuggestions,
+  cmToFeetInches,
+  feetInchesToCm,
+} from "../utils/bodyCalculator";
 
-const GOAL_PRESETS = {
-  cut: { label: "Fat Loss / Cut", calories: 2100, protein_g: 165, carbs_g: 190, fat_g: 60 },
-  maintain: { label: "Maintain", calories: 2500, protein_g: 155, carbs_g: 270, fat_g: 75 },
-  bulk: { label: "Lean Bulk", calories: 2900, protein_g: 175, carbs_g: 340, fat_g: 85 },
+const GOAL_LABELS = {
+  cut: "Fat Loss",
+  recomp: "Body Recomp",
+  maintain: "Maintain",
+  bulk: "Lean Bulk",
 };
 
 const MealSummary = ({ user, onUserUpdate }) => {
@@ -21,17 +28,67 @@ const MealSummary = ({ user, onUserUpdate }) => {
     user?.dailyGoals || { calories: 2200, protein_g: 150, carbs_g: 220, fat_g: 70 }
   );
   const [history, setHistory] = useState([]);
-  const [chartMetric, setChartMetric] = useState("calories"); // "calories" | "protein_g"
+  const [chartMetric, setChartMetric] = useState("calories");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
-  // Edit goals modal state
+  // Body Profile + Goals Modal State
   const [showGoalModal, setShowGoalModal] = useState(false);
-  const [goalForm, setGoalForm] = useState({
+  const [heightUnit, setHeightUnit] = useState("ft"); // "ft" | "cm"
+  const initFt = cmToFeetInches(user?.height || 170);
+
+  const [profileForm, setProfileForm] = useState({
+    weight: user?.weight || 75,
+    heightCm: user?.height || 170,
+    feet: initFt.feet,
+    inches: initFt.inches,
+    age: user?.age || 22,
+    gender: user?.gender || "male",
+    activityLevel: user?.activityLevel || "moderate",
     goalType: user?.goalType || "cut",
-    ...goals,
+    calories: goals.calories,
+    protein_g: goals.protein_g,
+    carbs_g: goals.carbs_g,
+    fat_g: goals.fat_g,
   });
   const [savingGoals, setSavingGoals] = useState(false);
+
+  const effectiveHeightCm =
+    heightUnit === "ft"
+      ? feetInchesToCm(profileForm.feet, profileForm.inches)
+      : Number(profileForm.heightCm) || 170;
+
+  const liveSuggestion = useMemo(
+    () =>
+      calculateBodySuggestions({
+        weightKg: profileForm.weight,
+        heightCm: effectiveHeightCm,
+        age: profileForm.age,
+        gender: profileForm.gender,
+        activityLevel: profileForm.activityLevel,
+        goalType: profileForm.goalType,
+      }),
+    [
+      profileForm.weight,
+      effectiveHeightCm,
+      profileForm.age,
+      profileForm.gender,
+      profileForm.activityLevel,
+      profileForm.goalType,
+    ]
+  );
+
+  const savedBodyStats = useMemo(() => {
+    if (!user?.weight || !user?.height) return null;
+    return calculateBodySuggestions({
+      weightKg: user.weight,
+      heightCm: user.height,
+      age: user.age || 22,
+      gender: user.gender || "male",
+      activityLevel: user.activityLevel || "moderate",
+      goalType: user.goalType || "cut",
+    });
+  }, [user]);
 
   const loadDashboard = useCallback(async () => {
     setError("");
@@ -52,7 +109,7 @@ const MealSummary = ({ user, onUserUpdate }) => {
       );
       if (todayData.dailyGoals) {
         setGoals(todayData.dailyGoals);
-        setGoalForm((prev) => ({ ...prev, ...todayData.dailyGoals }));
+        setProfileForm((prev) => ({ ...prev, ...todayData.dailyGoals }));
       }
       setHistory(historyData.days || []);
     } catch (err) {
@@ -65,6 +122,33 @@ const MealSummary = ({ user, onUserUpdate }) => {
   useEffect(() => {
     loadDashboard();
   }, [loadDashboard]);
+
+  const openProfileModal = () => {
+    const hCm = user?.height || 170;
+    const ftObj = cmToFeetInches(hCm);
+    setProfileForm({
+      weight: user?.weight || 75,
+      heightCm: hCm,
+      feet: ftObj.feet,
+      inches: ftObj.inches,
+      age: user?.age || 22,
+      gender: user?.gender || "male",
+      activityLevel: user?.activityLevel || "moderate",
+      goalType: user?.goalType || "cut",
+      calories: goals.calories,
+      protein_g: goals.protein_g,
+      carbs_g: goals.carbs_g,
+      fat_g: goals.fat_g,
+    });
+    setShowGoalModal(true);
+  };
+
+  const applySuggestedMacros = () => {
+    setProfileForm((prev) => ({
+      ...prev,
+      ...liveSuggestion.suggestedGoals,
+    }));
+  };
 
   const handleDeleteMeal = async (id) => {
     try {
@@ -79,7 +163,18 @@ const MealSummary = ({ user, onUserUpdate }) => {
     e.preventDefault();
     setSavingGoals(true);
     try {
-      const data = await api.updateGoals(goalForm);
+      const data = await api.updateGoals({
+        age: Number(profileForm.age),
+        gender: profileForm.gender,
+        height: effectiveHeightCm,
+        weight: Number(profileForm.weight),
+        activityLevel: profileForm.activityLevel,
+        goalType: profileForm.goalType,
+        calories: Number(profileForm.calories),
+        protein_g: Number(profileForm.protein_g),
+        carbs_g: Number(profileForm.carbs_g),
+        fat_g: Number(profileForm.fat_g),
+      });
       if (data.user) {
         setGoals(data.user.dailyGoals);
         onUserUpdate?.(data.user);
@@ -91,6 +186,11 @@ const MealSummary = ({ user, onUserUpdate }) => {
       setSavingGoals(false);
     }
   };
+
+  // Greeting based on local hour
+  const hour = new Date().getHours();
+  const greeting =
+    hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
 
   // Calorie ring math
   const radius = 64;
@@ -106,23 +206,22 @@ const MealSummary = ({ user, onUserUpdate }) => {
       label: "Protein",
       val: summary.protein_g,
       goal: goals.protein_g || 150,
-      color: "#10b981",
+      color: "#ff6b4a",
     },
     {
       label: "Carbs",
       val: summary.carbs_g,
       goal: goals.carbs_g || 220,
-      color: "#38bdf8",
+      color: "#2dd4bf",
     },
     {
       label: "Fat",
       val: summary.fat_g,
       goal: goals.fat_g || 70,
-      color: "#f59e0b",
+      color: "#fbbf24",
     },
   ];
 
-  // 7-day chart scaling
   const chartMax = Math.max(
     chartMetric === "calories" ? calGoal : goals.protein_g || 150,
     ...history.map((d) => d[chartMetric] || 0),
@@ -139,7 +238,12 @@ const MealSummary = ({ user, onUserUpdate }) => {
     <div>
       <div className="page-header">
         <div>
-          <h1 className="page-title">Daily Nutrition Hub</h1>
+          <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+            <h1 className="page-title">
+              {greeting}, {user?.name?.split(" ")[0] || "Athlete"}
+            </h1>
+            <Time3DAccent compact />
+          </div>
           <p className="page-subtitle">
             {new Date().toLocaleDateString("en-US", {
               weekday: "long",
@@ -150,17 +254,47 @@ const MealSummary = ({ user, onUserUpdate }) => {
         </div>
 
         <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
-          <button
-            type="button"
-            className="btn btn-ghost"
-            onClick={() => setShowGoalModal(true)}
-          >
-            🎯 Edit Goals
-          </button>
+         
           <Link to="/upload" className="btn btn-primary">
             📸 Scan Meal
           </Link>
         </div>
+      </div>
+
+      {/* Body Stats & Auto-Suggestion Banner */}
+      <div className="body-banner">
+        <div>
+          <div style={{ fontWeight: 700, fontSize: "0.95rem" }}>
+            {savedBodyStats
+              ? `Your Body Plan · ${GOAL_LABELS[user?.goalType] || "Custom"}`
+              : "Personalize Your Calories with Height & Weight"}
+          </div>
+          {savedBodyStats ? (
+            <div className="body-stats-row">
+              <span className="chip">{user.weight} kg</span>
+              <span className="chip">{user.height} cm</span>
+              <span className="chip chip-emerald">
+                BMI {savedBodyStats.bmi} ({savedBodyStats.bmiLabel})
+              </span>
+              <span className="chip chip-cyan">
+                💧 {savedBodyStats.waterLiters}L water/day
+              </span>
+            </div>
+          ) : (
+            <p style={{ fontSize: "0.82rem", color: "var(--text-muted)", marginTop: "4px" }}>
+              Enter your height, weight, and goal to get science-backed daily calories &amp; protein targets.
+            </p>
+          )}
+        </div>
+
+        <button
+          type="button"
+          className="btn btn-ghost"
+          style={{ minHeight: "38px", padding: "8px 14px", fontSize: "0.84rem" }}
+          onClick={openProfileModal}
+        >
+          {savedBodyStats ? "Update Stats" : "Calculate My Plan →"}
+        </button>
       </div>
 
       {error && <div className="alert alert-error">{error}</div>}
@@ -185,18 +319,16 @@ const MealSummary = ({ user, onUserUpdate }) => {
                 <h2 style={{ fontSize: "1.05rem", fontWeight: 700 }}>
                   Today&apos;s Macros
                 </h2>
-                <span className="chip chip-emerald">
-                  Target: {calGoal} kcal
-                </span>
+                <span className="chip chip-emerald">Goal: {calGoal} kcal</span>
               </div>
 
               <div className="ring-layout">
                 <div className="ring-wrap">
                   <svg width="156" height="156" viewBox="0 0 156 156">
                     <defs>
-                      <linearGradient id="calGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-                        <stop offset="0%" stopColor={isOver ? "#f43f5e" : "#10b981"} />
-                        <stop offset="100%" stopColor={isOver ? "#fb7185" : "#06b6d4"} />
+                      <linearGradient id="coralGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                        <stop offset="0%" stopColor={isOver ? "#fb7185" : "#ff6b4a"} />
+                        <stop offset="100%" stopColor={isOver ? "#e11d48" : "#fb923c"} />
                       </linearGradient>
                     </defs>
                     <circle
@@ -212,7 +344,7 @@ const MealSummary = ({ user, onUserUpdate }) => {
                       cy="78"
                       r={radius}
                       fill="none"
-                      stroke="url(#calGrad)"
+                      stroke="url(#coralGrad)"
                       strokeWidth="12"
                       strokeLinecap="round"
                       strokeDasharray={circumference}
@@ -224,9 +356,7 @@ const MealSummary = ({ user, onUserUpdate }) => {
                   <div className="ring-center">
                     <div className="ring-big">{Math.round(summary.calories)}</div>
                     <div className="ring-sub">
-                      {isOver
-                        ? `${Math.abs(remaining)} over`
-                        : `${remaining} left`}
+                      {isOver ? `${Math.abs(remaining)} over` : `${remaining} left`}
                     </div>
                   </div>
                 </div>
@@ -258,7 +388,7 @@ const MealSummary = ({ user, onUserUpdate }) => {
               </div>
             </div>
 
-            {/* 7-Day Analytics Chart */}
+            {/* 7-Day Trend Chart */}
             <div className="glass-card">
               <div
                 style={{
@@ -271,7 +401,7 @@ const MealSummary = ({ user, onUserUpdate }) => {
               >
                 <div>
                   <h2 style={{ fontSize: "1.05rem", fontWeight: 700 }}>
-                    7-Day Trend
+                    Weekly Trend
                   </h2>
                   <p style={{ fontSize: "0.78rem", color: "var(--text-muted)" }}>
                     Avg: {avgMetric}
@@ -282,7 +412,7 @@ const MealSummary = ({ user, onUserUpdate }) => {
                 <div style={{ display: "flex", gap: "6px" }}>
                   <button
                     type="button"
-                    className={`chip ${chartMetric === "calories" ? "chip-amber" : ""}`}
+                    className={`chip ${chartMetric === "calories" ? "chip-emerald" : ""}`}
                     style={{ cursor: "pointer" }}
                     onClick={() => setChartMetric("calories")}
                   >
@@ -290,7 +420,7 @@ const MealSummary = ({ user, onUserUpdate }) => {
                   </button>
                   <button
                     type="button"
-                    className={`chip ${chartMetric === "protein_g" ? "chip-emerald" : ""}`}
+                    className={`chip ${chartMetric === "protein_g" ? "chip-cyan" : ""}`}
                     style={{ cursor: "pointer" }}
                     onClick={() => setChartMetric("protein_g")}
                   >
@@ -307,11 +437,11 @@ const MealSummary = ({ user, onUserUpdate }) => {
                   const barBg =
                     chartMetric === "calories"
                       ? isToday
-                        ? "linear-gradient(180deg, #fb923c, #f59e0b)"
-                        : "rgba(251, 146, 60, 0.45)"
+                        ? "linear-gradient(180deg, #ff6b4a, #fb923c)"
+                        : "rgba(255, 107, 74, 0.5)"
                       : isToday
-                      ? "linear-gradient(180deg, #10b981, #06b6d4)"
-                      : "rgba(16, 185, 129, 0.45)";
+                      ? "linear-gradient(180deg, #2dd4bf, #14b8a6)"
+                      : "rgba(45, 212, 191, 0.45)";
 
                   return (
                     <div key={day.date} className="chart-col">
@@ -324,7 +454,7 @@ const MealSummary = ({ user, onUserUpdate }) => {
                       </div>
                       <span
                         className="chart-day"
-                        style={{ color: isToday ? "#f8fafc" : undefined }}
+                        style={{ color: isToday ? "#faf6f3" : undefined }}
                       >
                         {isToday ? "Today" : day.label}
                       </span>
@@ -337,21 +467,12 @@ const MealSummary = ({ user, onUserUpdate }) => {
 
           {/* Today's Logged Meals */}
           <div className="glass-card">
-            <div
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                marginBottom: "16px",
-              }}
-            >
-              <h2 style={{ fontSize: "1.1rem", fontWeight: 700 }}>
-                Today&apos;s Meals ({meals.length})
-              </h2>
-            </div>
+            <h2 style={{ fontSize: "1.08rem", fontWeight: 700, marginBottom: "14px" }}>
+              Today&apos;s Meals ({meals.length})
+            </h2>
 
             {meals.length === 0 ? (
-              <div style={{ textAlign: "center", padding: "36px 12px" }}>
+              <div style={{ textAlign: "center", padding: "32px 12px" }}>
                 <p style={{ color: "var(--text-muted)", marginBottom: "14px" }}>
                   No meals logged yet today. Snap your first plate!
                 </p>
@@ -366,8 +487,8 @@ const MealSummary = ({ user, onUserUpdate }) => {
                     <div className="meal-card-head">
                       <div>
                         <div className="chip-row" style={{ marginTop: 0 }}>
-                          <span className="chip chip-cyan">{meal.mealType}</span>
-                          <span className="chip chip-emerald">
+                          <span className="chip chip-emerald">{meal.mealType}</span>
+                          <span className="chip chip-cyan">
                             Score {meal.healthScore || 7}/10
                           </span>
                           <span className="chip">
@@ -422,7 +543,7 @@ const MealSummary = ({ user, onUserUpdate }) => {
                         style={{
                           marginTop: "10px",
                           fontSize: "0.8rem",
-                          color: "#c4b5fd",
+                          color: "#fed7aa",
                         }}
                       >
                         💡 {meal.aiTip}
@@ -436,7 +557,7 @@ const MealSummary = ({ user, onUserUpdate }) => {
         </>
       )}
 
-      {/* Edit Goals Modal */}
+      {/* Body Profile & Auto-Suggestion Modal */}
       {showGoalModal && (
         <div
           className="modal-backdrop"
@@ -446,8 +567,8 @@ const MealSummary = ({ user, onUserUpdate }) => {
             className="glass-card modal-card"
             onClick={(e) => e.stopPropagation()}
           >
-            <h2 style={{ fontSize: "1.2rem", fontWeight: 800, marginBottom: "6px" }}>
-              Daily Macro Goals
+            <h2 style={{ fontSize: "1.2rem", fontWeight: 800, marginBottom: "4px" }}>
+              Body Profile &amp; Macro Planner
             </h2>
             <p
               style={{
@@ -456,52 +577,228 @@ const MealSummary = ({ user, onUserUpdate }) => {
                 marginBottom: "14px",
               }}
             >
-              Pick a preset or customize your exact daily targets.
+              Enter your stats for personalized calorie &amp; macro recommendations.
             </p>
 
-            <div className="chip-row" style={{ marginBottom: "16px" }}>
-              {Object.entries(GOAL_PRESETS).map(([key, preset]) => (
-                <button
-                  key={key}
-                  type="button"
-                  className={`chip ${goalForm.goalType === key ? "chip-emerald" : ""}`}
-                  style={{ cursor: "pointer" }}
-                  onClick={() =>
-                    setGoalForm({
-                      goalType: key,
-                      calories: preset.calories,
-                      protein_g: preset.protein_g,
-                      carbs_g: preset.carbs_g,
-                      fat_g: preset.fat_g,
-                    })
-                  }
-                >
-                  {preset.label}
-                </button>
-              ))}
-            </div>
-
             <form onSubmit={handleSaveGoals}>
+              <div className="grid-2">
+                <div className="form-group">
+                  <label className="form-label">Weight (kg)</label>
+                  <input
+                    className="input"
+                    type="number"
+                    min={30}
+                    max={250}
+                    step="0.5"
+                    value={profileForm.weight}
+                    onChange={(e) =>
+                      setProfileForm({ ...profileForm, weight: e.target.value })
+                    }
+                  />
+                </div>
+
+                <div className="form-group">
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      marginBottom: "6px",
+                    }}
+                  >
+                    <label className="form-label" style={{ marginBottom: 0 }}>
+                      Height
+                    </label>
+                    <div className="unit-toggle">
+                      <button
+                        type="button"
+                        className={`unit-btn ${heightUnit === "ft" ? "active" : ""}`}
+                        onClick={() => {
+                          const f = cmToFeetInches(profileForm.heightCm);
+                          setProfileForm((p) => ({ ...p, feet: f.feet, inches: f.inches }));
+                          setHeightUnit("ft");
+                        }}
+                      >
+                        ft/in
+                      </button>
+                      <button
+                        type="button"
+                        className={`unit-btn ${heightUnit === "cm" ? "active" : ""}`}
+                        onClick={() => {
+                          setProfileForm((p) => ({
+                            ...p,
+                            heightCm: feetInchesToCm(p.feet, p.inches),
+                          }));
+                          setHeightUnit("cm");
+                        }}
+                      >
+                        cm
+                      </button>
+                    </div>
+                  </div>
+
+                  {heightUnit === "ft" ? (
+                    <div className="grid-2">
+                      <input
+                        className="input"
+                        type="number"
+                        min={4}
+                        max={7}
+                        placeholder="ft"
+                        value={profileForm.feet}
+                        onChange={(e) =>
+                          setProfileForm({ ...profileForm, feet: e.target.value })
+                        }
+                      />
+                      <input
+                        className="input"
+                        type="number"
+                        min={0}
+                        max={11}
+                        placeholder="in"
+                        value={profileForm.inches}
+                        onChange={(e) =>
+                          setProfileForm({ ...profileForm, inches: e.target.value })
+                        }
+                      />
+                    </div>
+                  ) : (
+                    <input
+                      className="input"
+                      type="number"
+                      min={120}
+                      max={230}
+                      value={profileForm.heightCm}
+                      onChange={(e) =>
+                        setProfileForm({ ...profileForm, heightCm: e.target.value })
+                      }
+                    />
+                  )}
+                </div>
+              </div>
+
+              <div className="grid-2">
+                <div className="form-group">
+                  <label className="form-label">Age</label>
+                  <input
+                    className="input"
+                    type="number"
+                    min={14}
+                    max={90}
+                    value={profileForm.age}
+                    onChange={(e) =>
+                      setProfileForm({ ...profileForm, age: e.target.value })
+                    }
+                  />
+                </div>
+                <div className="form-group">
+                  <label className="form-label">Gender</label>
+                  <select
+                    className="select"
+                    value={profileForm.gender}
+                    onChange={(e) =>
+                      setProfileForm({ ...profileForm, gender: e.target.value })
+                    }
+                  >
+                    <option value="male">Male</option>
+                    <option value="female">Female</option>
+                    <option value="other">Other</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid-2">
+                <div className="form-group">
+                  <label className="form-label">Activity</label>
+                  <select
+                    className="select"
+                    value={profileForm.activityLevel}
+                    onChange={(e) =>
+                      setProfileForm({ ...profileForm, activityLevel: e.target.value })
+                    }
+                  >
+                    <option value="sedentary">Sedentary (Desk)</option>
+                    <option value="light">Light (1–3 days/wk)</option>
+                    <option value="moderate">Moderate (3–5 days/wk)</option>
+                    <option value="active">Heavy Training (6–7d)</option>
+                  </select>
+                </div>
+                <div className="form-group">
+                  <label className="form-label">Goal</label>
+                  <select
+                    className="select"
+                    value={profileForm.goalType}
+                    onChange={(e) =>
+                      setProfileForm({ ...profileForm, goalType: e.target.value })
+                    }
+                  >
+                    <option value="cut">Fat Loss (Cut)</option>
+                    <option value="recomp">Body Recomp</option>
+                    <option value="maintain">Maintain</option>
+                    <option value="bulk">Lean Bulk</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* Live Calculated Suggestion Card */}
+              <div className="suggestion-preview">
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: "8px",
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <strong style={{ fontSize: "0.88rem" }}>
+                    Suggested Plan · BMI {liveSuggestion.bmi} ({liveSuggestion.bmiLabel})
+                  </strong>
+                  <button
+                    type="button"
+                    className="chip chip-emerald"
+                    style={{ cursor: "pointer" }}
+                    onClick={applySuggestedMacros}
+                  >
+                    ⚡ Fill Recommended
+                  </button>
+                </div>
+                <div className="item-mini-macros" style={{ fontWeight: 700, marginTop: "8px" }}>
+                  <span className="c-cal">
+                    {liveSuggestion.suggestedGoals.calories} kcal
+                  </span>
+                  <span className="c-pro">
+                    P: {liveSuggestion.suggestedGoals.protein_g}g
+                  </span>
+                  <span className="c-carb">
+                    C: {liveSuggestion.suggestedGoals.carbs_g}g
+                  </span>
+                  <span className="c-fat">
+                    F: {liveSuggestion.suggestedGoals.fat_g}g
+                  </span>
+                </div>
+                <p style={{ fontSize: "0.76rem", color: "var(--text-muted)", marginTop: "6px" }}>
+                  Maintenance: {liveSuggestion.maintenanceCalories} kcal · Water:{" "}
+                  {liveSuggestion.waterLiters}L/day. {liveSuggestion.tip}
+                </p>
+              </div>
+
+             {/* Final Editable Targets */}
               <div className="form-group">
-                <label className="form-label">Daily Calories (kcal)</label>
+                <label className="form-label">Your Daily Calories (kcal)</label>
                 <input
                   className="input"
                   type="number"
                   min={1000}
                   max={6000}
-                  value={goalForm.calories}
+                  value={profileForm.calories}
                   onChange={(e) =>
-                    setGoalForm({ ...goalForm, calories: Number(e.target.value) })
+                    setProfileForm({ ...profileForm, calories: e.target.value })
                   }
                 />
               </div>
-              <div
-                style={{
-                  display: "grid",
-                  gridTemplateColumns: "repeat(3, 1fr)",
-                  gap: "10px",
-                }}
-              >
+
+              <div className="grid-3">
                 <div className="form-group">
                   <label className="form-label">Protein (g)</label>
                   <input
@@ -509,9 +806,9 @@ const MealSummary = ({ user, onUserUpdate }) => {
                     type="number"
                     min={30}
                     max={400}
-                    value={goalForm.protein_g}
+                    value={profileForm.protein_g}
                     onChange={(e) =>
-                      setGoalForm({ ...goalForm, protein_g: Number(e.target.value) })
+                      setProfileForm({ ...profileForm, protein_g: e.target.value })
                     }
                   />
                 </div>
@@ -522,9 +819,9 @@ const MealSummary = ({ user, onUserUpdate }) => {
                     type="number"
                     min={20}
                     max={700}
-                    value={goalForm.carbs_g}
+                    value={profileForm.carbs_g}
                     onChange={(e) =>
-                      setGoalForm({ ...goalForm, carbs_g: Number(e.target.value) })
+                      setProfileForm({ ...profileForm, carbs_g: e.target.value })
                     }
                   />
                 </div>
@@ -535,15 +832,15 @@ const MealSummary = ({ user, onUserUpdate }) => {
                     type="number"
                     min={15}
                     max={250}
-                    value={goalForm.fat_g}
+                    value={profileForm.fat_g}
                     onChange={(e) =>
-                      setGoalForm({ ...goalForm, fat_g: Number(e.target.value) })
+                      setProfileForm({ ...profileForm, fat_g: e.target.value })
                     }
                   />
                 </div>
               </div>
 
-              <div style={{ display: "flex", gap: "10px", marginTop: "8px" }}>
+              <div style={{ display: "flex", gap: "10px", marginTop: "6px" }}>
                 <button
                   type="button"
                   className="btn btn-ghost btn-full"
@@ -556,7 +853,7 @@ const MealSummary = ({ user, onUserUpdate }) => {
                   className="btn btn-primary btn-full"
                   disabled={savingGoals}
                 >
-                  {savingGoals ? "Saving..." : "Save Goals"}
+                  {savingGoals ? "Saving..." : "Save Profile & Plan"}
                 </button>
               </div>
             </form>
