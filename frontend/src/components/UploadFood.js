@@ -1,4 +1,4 @@
-import CameraModel from "./CameraModal";  
+import CameraModal from "./CameraModal";  
 import React, { useState, useRef, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api";
@@ -50,6 +50,7 @@ const compressImage = (file, maxWidth = 768, quality = 0.72) =>
   });
 
 const UploadFood = () => {
+  const [showCamera, setShowCamera] = useState(false);
   const navigate = useNavigate();
   const galleryRef = useRef(null);
   const cameraRef = useRef(null);
@@ -563,7 +564,10 @@ const UploadFood = () => {
           onClose={() => setShowCamera(false)}
           onFallback={() => {
             setShowCamera(false);
-            cameraInputRef.current?.click();
+           const fallbackInput =
+  document.querySelector('input[capture]') ||
+  document.querySelector('input[type="file"]');
+if (fallbackInput) fallbackInput.click();
           }}
         />
       )}
